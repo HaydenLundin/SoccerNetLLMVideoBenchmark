@@ -688,3 +688,57 @@ From the pre-match rosters:
 - **Slower than expected:** the estimate was about 55 minutes. A larger share of challenge questions go through option windows, but that doesn't explain all of it. Taking the other questions at about 1.1 s each, an option-window question cost about 10 s here against about 4.5 s on test. Not investigated.
 - **Logs stay local:** `submission.json` repeats each question's text and options from the gated `challenge.json`, so the run's folder is not committed. The inputs are in `data/sn_vqa_2027/inputs/` of the main checkout, excluded from git there.
 - **Leakage check:** the run uses the base model and the pre-match rosters only. No QLoRA adapter, MES-5 routing or SoccerNet-v2 labels (section 5).
+
+### Substitutions in the recall mode, and a SoccerNet-v2 dev-set pilot: null (2026-12-01)
+
+Exploratory, from scratch scripts; no repo code changed.
+
+**Where the recall mode loses points.** `video_v3_recall` on test, by event kind, against the challenge mix:
+
+| Kind | Test correct | Misses: later option / earlier | Distinct test events | Challenge questions |
+|---|---|---|---|---|
+| shot | 58/70 (83%) | 10 / 2 | 34 | 195 |
+| substitution | 22/46 (48%) | 19 / 5 | 11 | 137 |
+| card | 11/14 | 3 / 0 | 5 | 57 |
+| offside | 14/17 | 3 / 0 | 7 | 44 |
+| free kick | 12/24 (50%) | 2 / 10 | 14 | 20 |
+| corner | 13/21 | 2 / 6 | 13 | 19 |
+| injury (question path) | 4/8 | | | 21 |
+
+- **Substitutions look like the lever:** 28% of challenge recall questions, and half wrong on test. Options are about 10 s apart, and every miss is one to three options off.
+- **Test can't measure a fix:** its 46 substitution questions cover 11 substitutions, mostly asked as "first" and "last" of the same player.
+- **Shifting the windows doesn't help, even in-sample.** The four test halves' 6 s sliding-window logs (section 11) reproduce the run when each option is scored from the window covering its time (22/46). Scoring from option time + k instead gives 19–24/46 for every k from −9 to +6 s.
+- **The signal is weak and lands late.** p(substitution) peaks at 20–34% in a single 6 s window, 0 to 18 s after the answer time, and that lag varies between events. One cluster has three substitutions within 33 s.
+
+**SoccerNet-v2 timestamps as a dev set.** Diagnostic, aggregate counts only, against the challenge's own matches (all five have local labels):
+
+| Kind (challenge recall questions) | An option within ±1 s of a label of that kind | Within ±3 s |
+|---|---|---|
+| shot (195) | 172 | 189 |
+| corner (19) | 16 | 18 |
+| free kick (20) | 11 | 19 |
+| substitution (137) | 55 | 88 |
+| card (57) | 19 | 43 |
+| offside (44) | 14 | 41 |
+
+- **Shots, corners and free kicks use SoccerNet-v2 timestamps.** Substitutions and cards were re-timed. Their nearest option is mostly within ±6 s of the label (111 of 137 substitution questions), centred about 1–2 s before it, with a tail to ±24 s.
+- **195 labelled games are local** once the challenge matches are removed, with about 1,050 second-half substitutions. The two test matches (Chelsea 1-1 Man Utd, 2016-02-07, and Chelsea 1-2 Liverpool, 2016-09-16, identified from the players in the test questions) have raw video in `gate2_raw_video` but no local labels.
+
+**Pilot on four games already on disk:** Man Utd v Arsenal (2015-05-17), Liverpool v West Ham (2015-08-29), Southampton v Man Utd (2015-09-20) and Tottenham v Liverpool (2016-08-27); none is a test or challenge match.
+- **Scoring:** for each labelled substitution, the runner's option windows (4 s, 12 frames, 448 px, v2 prompt) every 2 s from 40 s before to 40 s after the label. About 1.1 s per window.
+- **Timing control:** four of five corners in the first game peak within 2 s of their labels, so the video and label clocks agree. The fifth comes 26 s after another corner and peaks on that one.
+- **Simulation:** every one of the 46 test substitution option layouts is placed around each label, with the answer moved by the challenge histogram of SN-VQA time minus label time. A rule scores each option from the dense curve.
+- 24 substitutions; 3 half-time changes labelled at "2 - 00:00" are dropped, leaving 21.
+
+| Rule | Dev (21 events) |
+|---|---|
+| Window centred on the option (the runner) | 34.5% |
+| Best of 14: max over the 20 s after the option | 49.5% |
+| Others (shifts of ±4–12 s, means, max over other spans, nearest to the peak) | 23.9–44.7% |
+
+- **The best rule is not reliable:** +14.9 points, 95% paired bootstrap CI −1.4 to +30.9. It helps 12 events and hurts 9. With each event's time axis reversed at random, the best of 11 of these rules (shifts, means and spans) gains as much in 21 of 300 draws.
+- **On test, in-sample from the 6 s logs:** 22/46 → 24/46.
+- **The dev set does not behave like test:** 34.5% at baseline against 48%. The agreed check was 40–60% before tuning on it.
+- **Why no time rule works:** the dev peaks are as weak (0.04–0.30; near zero in Tottenham v Liverpool) and spread from 34 s before the label to 36 s after it. Within one match they lean before the label; across matches the direction changes.
+- **Not scaled up:** about 100 substitutions would need about 16 GB of video and 2 hours of GPU time. If the true gain were about 10 points, that is about 14 challenge questions, or about 0.5 points of the score, and the runner would need about 25 windows per question instead of 4.
+- **Still useful:** shots, corners and free kicks share SoccerNet-v2's timestamps exactly, so a dev set of those kinds would be clean if they become worth tuning.
