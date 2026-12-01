@@ -19,8 +19,9 @@ sys.path.insert(0, str(WORKSPACE_ROOT))
 from processing.sn_vqa_2027_events import (
     CLASS_SETS, LETTERS, EVENT_LAG, windows, truth_events, covers, match, merge_above, peaks, auc, worst_case_ranks, f1,
     causal_percentile_rows, window_messages, recall_event_kind, option_window,
+    side_event_kind, side_window, side_messages, attacking_team,
 )
-from processing.sn_vqa_2027 import option_time
+from processing.sn_vqa_2027 import option_time, option_team
 
 
 def test_windows_sampling_gaps_and_last_window():
@@ -162,9 +163,41 @@ def test_recall_option_windows():
     print("  [PASS] kinds parsed, injuries left to the QA path, option windows never pass the question time")
 
 
+def test_side_team():
+    print("\n--- 9. --side-team: kinds, causal side windows, attacking team, option teams ---")
+    q = lambda sub, text: {"question": text, "metadata": {"subcategory": sub}}
+    assert side_event_kind(q("event_team", "Which team is taking the corner now?")) == "corner"
+    assert side_event_kind(q("event_player", "Who took the free kick just now?")) == "free kick"
+    assert side_event_kind(q("recall_event_player", "Who scored the goal at first half, 12:03?")) == "goal"
+    assert side_event_kind(q("event_team", "Which team is making a substitution now?")) is None  # not side-based
+    assert side_event_kind(q("recall_event_time", "Looking back, when did Willian last take a shot?")) is None
+    # a "now" span (ends at the question, <= 16 s): its last 6 s
+    assert side_window(1, 184.0, 200.0, 1, 200.0) == (1, 194.0, 200.0)
+    # a named-time span: 6 s centred on it; moved earlier if it would pass the question time
+    assert side_window(1, 90.0, 110.0, 1, 500.0) == (1, 97.0, 103.0)
+    assert side_window(1, 190.0, 200.0, 1, 200.0) == (1, 194.0, 200.0)
+    assert side_window(1, 90.0, 110.0, 1, 101.0) == (1, 95.0, 101.0)
+    assert side_window(1, 2690.0, 2710.0, 2, 30.0) == (1, 2697.0, 2703.0)  # earlier half: no cap
+    assert side_window(1, 0.0, 4.0, 1, 900.0) == (1, 0.0, 5.0)            # clipped at the start of the half
+    pm = {"home": {"name": "Chelsea", "defends": {"1": "right", "2": "left"},
+                   "players": [{"long_name": "Diego Costa", "name": "Costa D.", "short_name": "Costa", "shirt_number": "19"}]},
+          "away": {"name": "Liverpool", "defends": {"1": "left", "2": "right"}, "players": []}}
+    assert attacking_team(pm, 1, "left") == "home"   # Chelsea defends the right goal in half 1, so attacks the left
+    assert attacking_team(pm, 1, "right") == "away"
+    assert attacking_team(pm, 2, "left") == "away"
+    assert attacking_team({"home": {"defends": {}}, "away": {"defends": {}}}, 1, "left") is None
+    assert option_team("Chelsea", pm) == "home" and option_team("Liverpool", pm) == "away"
+    assert option_team("diego costa", pm) == "home" and option_team("Costa", pm) == "home"
+    assert option_team("Chelsea FC", pm) is None and option_team("Willian", pm) is None and option_team("Chelsea", None) is None
+    content = side_messages(["a", "b"], "corner")[0]["content"]
+    assert [c["image"] for c in content if c["type"] == "image"] == ["a", "b"]
+    assert "A corner is happening" in content[-1]["text"] and "A. Left side\nB. Right side" in content[-1]["text"]
+    print("  [PASS] side kinds, windows never pass the question time, team from goal side, options mapped to teams")
+
+
 def check_official(official_dir: Path):
     """Checks recall_event_time parsing on both official splits, then reproduces section 11 from the committed detector outputs."""
-    print(f"\n--- 9. recall_event_time kinds in test and challenge ---")
+    print(f"\n--- 10. recall_event_time kinds in test and challenge ---")
     for name in ("test_GT.json", "challenge_public.json"):
         osl = json.loads((official_dir / name).read_text(encoding="utf-8"))
         qs = [q for s in osl["data"] for q in s["streaming_vqa"] if q["metadata"]["subcategory"] == "recall_event_time"]
@@ -172,7 +205,7 @@ def check_official(official_dir: Path):
         assert all("injur" in t for t in unparsed), [t for t in unparsed if "injur" not in t][:3]
         assert all(option_time(o["text"]) for q in qs for o in q["options"]), name
         print(f"  [PASS] {name}: {len(qs) - len(unparsed)}/{len(qs)} get a v2 class (the rest are injuries); every option is a clock time")
-    print(f"\n--- 10. Section 11 numbers from logs/sn_vqa_2027/events and {official_dir} ---")
+    print(f"\n--- 11. Section 11 numbers from logs/sn_vqa_2027/events and {official_dir} ---")
     sys.path.insert(0, str(WORKSPACE_ROOT / "scripts"))
     from score_events_sn_vqa_2027 import load_halves, shot_counts, CUTS, PERCENTILES
     gt = json.loads((official_dir / "test_GT.json").read_text(encoding="utf-8"))
@@ -216,6 +249,7 @@ def run_all_tests(official_dir=None):
     test_prompts()
     test_causal_percentile()
     test_recall_option_windows()
+    test_side_team()
     if official_dir is not None:
         check_official(official_dir)
     print("\n" + "=" * 60)

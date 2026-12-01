@@ -19,6 +19,12 @@ with the event detector's v2 prompt, and the option with the highest p(kind)
 wins. Questions about kinds v2 has no class for (injuries) use the normal path.
 Research note section 12.
 
+With --side-team, team and player questions about a corner, shot, goal, offside
+or free kick first ask which side of the image the goal is on, from a short,
+sharper window ending no later than the question time. If the model is confident,
+the pre-match file's playing directions give the attacking team, and the answer is
+the best-scoring option on that team. Research note section 12.
+
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
         --videos <SN-VQA-2027 dataset root> --prematch <MatchLive-baseline>/data/prematch/test.json
@@ -40,9 +46,10 @@ except Exception:
 
 from processing.sn_vqa_2027 import (
     iter_questions, build_submission, validate_submission, check_challenge_safe_model,
-    causal_frame_window, question_window, annotate_option, option_time, question_time_sec,
+    causal_frame_window, question_window, annotate_option, option_time, question_time_sec, option_team,
 )
 from processing.sn_vqa_2027_events import CLASS_SETS, LETTERS as CLASS_LETTERS, window_messages, recall_event_kind, option_window
+from processing.sn_vqa_2027_events import side_event_kind, side_window, side_messages, attacking_team
 from scripts.evaluate_sn_vqa_2027_text_only import LETTERS, format_clock, score_by_subcategory
 
 DECODE_STEP_SEC = 0.2  # keep at most 5 decoded frames per second before subsampling
@@ -131,6 +138,13 @@ def main():
                         help="Answer recall_event_time by classifying a window centred on each option time")
     parser.add_argument("--recall-window", type=float, default=4.0, help="Seconds per option window")
     parser.add_argument("--recall-frames", type=int, default=12, help="Frames per option window")
+    parser.add_argument("--side-team", action="store_true",
+                        help="Restrict team/player answers to the team attacking the goal side the model sees")
+    parser.add_argument("--side-sec", type=float, default=6.0, help="Seconds of video for the side question")
+    parser.add_argument("--side-frames", type=int, default=6)
+    parser.add_argument("--side-width", type=int, default=896)
+    parser.add_argument("--side-confidence", type=float, default=0.8,
+                        help="Use the side only when p(left) or p(right) is at least this")
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
@@ -196,13 +210,44 @@ def main():
                 best = (p, option["id"])
         return best[1], spans, n_frames, n_tokens
 
+    def side_restriction(rec, prematch, half_shown, start, end):
+        """Option ids on the team attacking the goal side the model sees, or None to leave the options alone;
+        and a record of the side question for the log."""
+        kind = side_event_kind(rec["question"])
+        if not (args.side_team and prematch and kind):
+            return None, None
+        half, s, e = side_window(half_shown, start, end, rec["half"], question_time_sec(rec["question"]),
+                                 args.side_sec, args.recent_sec)
+        key = (rec["match_key"], half, round(s, 2), round(e, 2), kind)  # paired team/player questions share a window
+        if key not in side_cache:
+            frames = videos.frames(rec["match_key"], half, s, e, args.side_frames, args.side_width)
+            if not frames:
+                return None, None
+            inputs = processor.apply_chat_template(
+                side_messages([image for _, image in frames], kind),
+                add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt", enable_thinking=False,
+            ).to("cuda:0")
+            with torch.inference_mode():
+                logits = model(**inputs, logits_to_keep=1).logits[0, -1]
+            side_cache[key] = float(torch.softmax(logits[side_ids].float(), 0)[0])
+            del inputs, logits
+        p_left = side_cache[key]
+        log = {"window": [half, round(s, 1), round(e, 1)], "p_left": round(p_left, 4), "team": None}
+        if max(p_left, 1 - p_left) < args.side_confidence:
+            return None, log
+        log["team"] = attacking_team(prematch, half, "left" if p_left >= 0.5 else "right")
+        allowed = [o["id"] for o in rec["question"]["options"] if option_team(o["text"], prematch) == log["team"]]
+        return (allowed if 0 < len(allowed) < len(rec["question"]["options"]) else None), log
+
+    side_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in "AB"]
+    side_cache: Dict = {}
     predictions: Dict = {}
     rows = []
     t_run = time.perf_counter()
     for i, rec in enumerate(records, 1):
         q = rec["question"]
         prematch = prematch_all.get(rec["match_key"])
-        kind = times = None
+        kind = times = allowed = side = None
         if args.recall_detector and q["metadata"]["subcategory"] == "recall_event_time":
             kind, times = recall_event_kind(q["question"]), [option_time(o["text"]) for o in q["options"]]
         if kind and all(times):
@@ -219,18 +264,24 @@ def main():
             with torch.inference_mode():
                 logits = model(**inputs).logits[0, -1]
             option_logits = logits[letter_ids[: len(q["options"])]].float()
-            pred = q["options"][int(option_logits.argmax())]["id"]
             window, n_frames = [half_shown, round(start, 1), round(end, 1)], len(frames)
             n_tokens = int(inputs["input_ids"].shape[1])
             del inputs, logits
+            allowed, side = side_restriction(rec, prematch, half_shown, start, end)
+            if allowed:
+                keep = torch.tensor([o["id"] in allowed for o in q["options"]], device=option_logits.device)
+                option_logits = option_logits.masked_fill(~keep, float("-inf"))
+            pred = q["options"][int(option_logits.argmax())]["id"]
         predictions[(rec["sample_id"], q["id"])] = pred
         rows.append({
             "sample_id": rec["sample_id"], "question_id": q["id"],
             "subcategory": q["metadata"]["subcategory"], "prediction": pred,
             "correct": pred == q.get("correct_option_id"),
             "window": window, "n_frames": n_frames, "prompt_tokens": n_tokens,
-            "answered_by": f"option windows, p({kind})" if kind else "question",
+            "answered_by": f"option windows, p({kind})" if kind else ("question, side team" if allowed else "question"),
         })
+        if side:
+            rows[-1]["side"] = side
         if i % 25 == 0 or i == len(records):
             acc = sum(r["correct"] for r in rows) / len(rows)
             print(f"  [{i}/{len(records)}] running accuracy {acc:.3f} | {time.perf_counter() - t_run:.0f}s")
@@ -248,6 +299,8 @@ def main():
         "frames": args.frames, "frame_width": args.frame_width,
         "recent_sec": args.recent_sec, "context_sec": args.context_sec,
         "recall_detector": args.recall_detector, "recall_window": args.recall_window, "recall_frames": args.recall_frames,
+        "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
+        "side_width": args.side_width, "side_confidence": args.side_confidence,
         "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),

@@ -221,6 +221,21 @@ def annotate_option(text: str, prematch: Optional[Dict[str, Any]]) -> str:
     return text
 
 
+def option_team(text: str, prematch: Optional[Dict[str, Any]]) -> Optional[str]:
+    """"home" or "away" for an option naming a team (e.g. "Chelsea") or a rostered player; else None."""
+    if not prematch:
+        return None
+    key = text.casefold()
+    for side in ("home", "away"):
+        team = prematch[side]
+        if key == team["name"].casefold():
+            return side
+        for p in team.get("players", []):
+            if key in {p.get(k, "").casefold() for k in ("long_name", "name", "short_name")}:
+                return side
+    return None
+
+
 def build_submission(
     reference: Dict[str, Any],
     predictions: Dict[QuestionKey, Optional[str]],

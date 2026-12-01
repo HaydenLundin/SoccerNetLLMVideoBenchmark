@@ -95,6 +95,56 @@ def option_window(option_half: int, option_sec: float, now_half: int, now_sec: f
     return max(0.0, start), end
 
 
+# --side-team: the team of a corner, shot, goal, offside or free kick follows from the end of the pitch it
+# happens at, because the pre-match file says which goal each team defends in each half (section 12).
+SIDE_SUBCATEGORIES = ("event_team", "event_player", "recall_event_player")
+_SIDE_KIND_RE = re.compile(r"\b(corner|shot|goal|offside|free kick)\b", re.I)
+
+
+def side_event_kind(question: Dict) -> Optional[str]:
+    """The event a team or player question asks about, if its team follows from where on the pitch it is."""
+    if question["metadata"]["subcategory"] not in SIDE_SUBCATEGORIES:
+        return None
+    m = _SIDE_KIND_RE.search(question["question"])
+    return m.group(1).lower() if m else None
+
+
+def side_window(half: int, start: float, end: float, now_half: int, now_sec: float,
+                sec: float = 6.0, recent_sec: float = 16.0) -> Tuple[int, float, float]:
+    """
+    A `sec`-second span for the side question, from the runner's span (half, start, end):
+    the last `sec` s for a "now" span (one ending at the question time and at most `recent_sec`
+    long), otherwise `sec` s centred on the span, moved earlier if it would pass the question time.
+    """
+    if half == now_half and abs(end - now_sec) < 1e-6 and end - start <= recent_sec + 1e-6:
+        return half, max(0.0, now_sec - sec), now_sec
+    mid = (start + end) / 2
+    s, e = mid - sec / 2, mid + sec / 2
+    if half == now_half and e > now_sec:
+        s, e = now_sec - sec, now_sec
+    return half, max(0.0, s), e
+
+
+def side_messages(images: Sequence[object], kind: str) -> List[Dict]:
+    """Asks which side of the image the goal the play is near is on: A = left, B = right."""
+    content = [{"type": "text", "text": f"These are {len(images)} frames from a live soccer broadcast, oldest first."}]
+    content += [{"type": "image", "image": image} for image in images]
+    content.append({"type": "text", "text": (
+        f"\nA {kind} is happening. Look at the goal (the goalposts and net) the play is near. "
+        "Is that goal on the left side or the right side of the image?\n"
+        "A. Left side\nB. Right side\n\nAnswer with a single letter.")})
+    return [{"role": "user", "content": content}]
+
+
+def attacking_team(prematch: Dict, half: int, side: str) -> Optional[str]:
+    """"home" or "away": the team attacking the goal on `side` ("left"/"right") in `half`, per the
+    pre-match file's `defends`; None if the file gives no direction for that half."""
+    defends = {s: prematch[s].get("defends", {}).get(str(half)) for s in ("home", "away")}
+    if None in defends.values() or set(defends.values()) != {"left", "right"}:
+        return None
+    return next(s for s, goal in defends.items() if goal != side)
+
+
 def windows(frames: Iterable[Tuple[float, object]], window: float, fps: float,
             convert: Callable[[object], object] = lambda f: f) -> Iterator[Tuple[float, float, list]]:
     """
