@@ -669,3 +669,22 @@ From the pre-match rosters:
 - This fits section 11's full-squad check: Qwen3.5-4B can't tell players apart from frames much better than from the options alone.
 
 **Where that leaves the next step:** the challenge run with `--recall-detector` is the only measured gain not yet in a submission.
+
+### Challenge run with `--recall-detector` (2026-11-30)
+
+`logs/sn_vqa_2027/challenge_v3_recall/`, the same settings as `video_v3_recall`, on the official challenge videos (10 halves, 5 matches) and the challenge pre-match rosters:
+
+| | Test (`video_v3_recall`) | Challenge (`challenge_v3_recall`) |
+|---|---|---|
+| Questions | 700 | 1158 |
+| `recall_event_time` | 200 (29%) | 493 (43%) |
+| Answered by option windows | 192 | 472 |
+| Answered from the question (injuries) | 8 | 21 |
+| Time | 1426 s (2.0 s per question) | 5515 s (4.76 s per question) |
+
+- **No score yet:** the challenge answers are hidden, so the score comes from CodaBench after upload.
+- **The submission is valid:** `validate_submission` reports no problems against `challenge.json`. Every (half, question) pair appears once, and every prediction is one of its question's options. The picks spread o2 330, o3 308, o1 282, o4 238.
+- **Option windows by event kind:** shot 195, substitution 137, card 57, offside 44, free kick 20, corner 19.
+- **Slower than expected:** the estimate was about 55 minutes. A larger share of challenge questions go through option windows, but that doesn't explain all of it. Taking the other questions at about 1.1 s each, an option-window question cost about 10 s here against about 4.5 s on test. Not investigated.
+- **Logs stay local:** `submission.json` repeats each question's text and options from the gated `challenge.json`, so the run's folder is not committed. The inputs are in `data/sn_vqa_2027/inputs/` of the main checkout, excluded from git there.
+- **Leakage check:** the run uses the base model and the pre-match rosters only. No QLoRA adapter, MES-5 routing or SoccerNet-v2 labels (section 5).
