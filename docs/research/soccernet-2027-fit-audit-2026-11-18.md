@@ -778,6 +778,37 @@ For team and player questions about a corner, shot, goal, offside or free kick, 
 - **The submission is valid:** `validate_submission` reports no problems against `challenge.json`.
 - **324 side queries** (event_team 92, event_player 106, recall_event_player 126); **142 answers restricted** to one team. Against `challenge_v3_recall`, 53 answers changed in those three subcategories (15, 19 and 19).
 - **Expect a smaller gain than on test:** challenge team questions are mostly corners and free kicks, where the side was right 70% and 79% of the time on test; challenge player questions are mostly shots (95%).
-- **The two challenge runs aren't exactly repeatable.** 35 answers also changed in subcategories the side mode doesn't touch (recall_event_time 29, counting 5, causal 1). For each, the windows, prompt length and answer path are identical between the runs, and no code on those paths changed. 29 of the 35 are in second halves, 10 in game5's. On test the same comparison changed 0 of 323. Video seeking and non-deterministic GPU kernels are the suspects; not investigated. The effect on a score difference between the two submissions is likely a few tenths of a point.
+- **The two challenge runs aren't exactly repeatable.** 35 answers also changed in subcategories the side mode doesn't touch (recall_event_time 29, counting 5, causal 1). For each, the windows, prompt length and answer path are identical between the runs, and no code on those paths changed. 29 of the 35 are in second halves, 10 in game5's. On test the same comparison changed 0 of 323. The next subsection traces this to the `challenge_v4_side` process itself; a rerun, `challenge_v4_side_r2`, is the submission to upload.
 - **Logs stay local,** like `challenge_v3_recall`: `submission.json` repeats question text from the gated `challenge.json`.
 - **Leakage check:** base model, pre-match rosters and `defends` only. No QLoRA adapter, MES-5 routing or SoccerNet-v2 labels.
+
+### Run-to-run drift (2026-12-02)
+
+From scratch scripts, plus one runner change: the fingerprint below.
+
+**Not the video.** For the 35 changed questions and 35 unchanged controls, every window (232 in all) decodes to the same frame times and pixels three ways: one shared decoder in run order, a fresh decoder per window, and the shared decoder after first decoding another span of the half.
+
+**Not noise between processes, usually.** Scoring the same 70 questions the runner's way, each forward twice, in two separate processes:
+- Every score is bit-identical within a process and across the two processes.
+- Both processes give `challenge_v3_recall`'s answer on all 70, including the 35 that `challenge_v4_side` changed.
+
+**Now and then a whole process computes differently.**
+- The first 9 challenge questions with `--side-team`, in 16 separate processes: 14 give identical side scores. Two give different ones. q6's p(left) is 0.5622 in the 14, 0.5927 and 0.6225 in the two odd processes, and 0.6225 in `challenge_v4_side`; q8's is 0.0331 in the 14 and 0.0373 in both odd processes and in `challenge_v4_side`. The odd values repeat rather than scatter.
+- The answers aren't near ties. In the option-window questions `challenge_v4_side` changed, the top two option scores differ by 11% (median).
+
+**Not explained by the kernel choices logged so far.**
+- Qwen3.5's linear-attention layers run fla's Triton kernels (fla 0.6.0, Triton 3.2). Their configuration is autotuned once per process, by timing, and the autotune keys don't include sequence length.
+- In the 12 processes logged with `TRITON_PRINT_AUTOTUNING=1`, the l2norm and cumsum kernels' configurations varied from run to run; those only change how rows are split up, not the arithmetic. The kernels whose configuration can change the summation order kept the same one every time: kkt solve BK 32, `kernel_h` BV 64, `kernel_o` BK/BV 128. All 12 gave identical scores.
+- The odd processes weren't logged, so whether they picked other configurations is unknown. cuBLAS choosing other algorithms under GPU memory pressure is the other candidate: the Codex desktop app also holds the GPU. Both are unconfirmed.
+
+**Rerun: `challenge_v4_side_r2`** (`--recall-detector --side-team`, autotune logged; 3299 s, 2.85 s per question):
+- **It matches `challenge_v3_recall` on all 693 answers the side mode doesn't touch,** as the two test runs did. So the first `challenge_v4_side` run was the odd process.
+- Against the first run: only 141 of 324 side scores are bit-identical, 21 answers differ in the three side subcategories, and the chosen team agrees in 314 of the 324 side queries. 145 answers are restricted to one team (142 before).
+- Against `challenge_v3_recall`: 34 answers changed, all in the three side subcategories.
+- Its kernel configurations are the same as in the 12 logged runs. The submission is valid and kept local.
+- **Upload `challenge_v4_side_r2/submission.json`,** not the first run's. Then any CodaBench difference from `challenge_v3_recall` comes only from the side mode.
+
+**In the runner: a fingerprint.** Before the first question, the runner scores a fixed synthetic input (8 generated 448 px frames, the event-window prompt) and writes a hash of the logits to `metrics.json` as `fingerprint`.
+- Three processes gave `f41ea2635a4f189d`.
+- That first call doesn't change anything else: in all three, the autotuned configurations, the 9 answers and the 4 side scores match the 12 logged runs.
+- **Untested against an odd process:** none has turned up since it was added, so it isn't yet known whether the hash would change in one.
