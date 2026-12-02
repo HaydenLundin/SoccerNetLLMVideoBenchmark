@@ -10,7 +10,10 @@ roster) and the pre-match facts. No other question, answer or label is an input,
 so it stays within RULES.md's permitted inputs under either reading.
 
 The answer is the argmax next-token logit over the option letters, as in the
-text-only baseline, so runs are deterministic and every prediction is valid.
+text-only baseline, so every prediction is valid. Runs are usually bit-identical,
+but now and then a process computes some scores differently. `fingerprint` in
+metrics.json hashes the logits for a fixed synthetic input; normal runs give
+f41ea2635a4f189d. It is meant to differ for an odd run, but hasn't met one yet.
 
 With --recall-detector, recall_event_time questions ("Looking back, when did X
 last take a shot?") are answered differently: each option time gets a short
@@ -185,6 +188,27 @@ def main():
     class_keys = [k for k, _ in CLASS_SETS["v2"]]
     class_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in CLASS_LETTERS[: len(class_keys)]]
 
+    def fingerprint():
+        """Hash of the logits for a fixed synthetic input. Most processes compute bit-identical scores,
+        but now and then one computes some differently (research note section 12, run-to-run drift);
+        a different hash is meant to flag such a run without rerunning it."""
+        import hashlib
+        import numpy as np
+        from PIL import Image
+        y, x = np.mgrid[0:252, 0:448]
+        images = [Image.fromarray(np.stack([(3 * x + 40 * i) % 256, (5 * y + 25 * i) % 256, (x + y + 60 * i) % 256],
+                                           -1).astype(np.uint8)) for i in range(8)]
+        inputs = processor.apply_chat_template(
+            window_messages(images, 4.0),
+            add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt", enable_thinking=False,
+        ).to("cuda:0")
+        with torch.inference_mode():
+            logits = model(**inputs, logits_to_keep=1).logits[0, -1].float().cpu()
+        return hashlib.sha256(logits.numpy().tobytes()).hexdigest()[:16]
+
+    run_fingerprint = fingerprint()
+    print(f"[VIDEO] Fingerprint {run_fingerprint}")
+
     def answer_by_option_windows(rec, kind, times):
         """Option whose centred window has the highest p(kind); (prediction, windows, n_frames, max prompt tokens)."""
         q, now = rec["question"], question_time_sec(rec["question"])
@@ -305,6 +329,7 @@ def main():
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),
         "max_prompt_tokens": max(r["prompt_tokens"] for r in rows),
+        "fingerprint": run_fingerprint,
     }
     if has_labels:
         totals = {}
