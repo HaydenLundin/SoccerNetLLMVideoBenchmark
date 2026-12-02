@@ -812,3 +812,45 @@ From scratch scripts, plus one runner change: the fingerprint below.
 - Three processes gave `f41ea2635a4f189d`.
 - That first call doesn't change anything else: in all three, the autotuned configurations, the 9 answers and the 4 side scores match the 12 logged runs.
 - **Untested against an odd process:** none has turned up since it was added, so it isn't yet known whether the hash would change in one.
+
+### A SoccerNet-v2 dev set for the side query: no change (2026-12-02)
+
+From scratch scripts; no repo code changed. The aim was to tune the side query for corners and free kicks (test: 70% and 79%) on games outside test and challenge, then confirm once on test. The agreed gate: dev must first reproduce test's accuracy by kind.
+
+**Setup.**
+- **Events:** every SoccerNet-v2 corner, shot, goal, free kick and offside in five games. Four were already on disk: Man Utd v Arsenal (2015-05-17), Liverpool v West Ham (2015-08-29), Southampton v Man Utd (2015-09-20) and Tottenham v Liverpool (2016-08-27). Chelsea v Southampton (2015-10-03) was downloaded for the stadium check below. None is a test or challenge match.
+- **Timing, from the challenge's own questions** against their games' labels (aggregate only): "now" questions come 1–5 s after the label (median +2 s for corners and shots, +3 s for free kicks, +1 s for goals). Recall-style windows are centred on the label (shots: median 0 s). Corners and free kicks are only asked "now" on the challenge.
+- **Each window is scored like the runner:** 6 s, 6 frames, 896 px, the goal-side prompt.
+- **Direction without `defends`:** in each half, the side the home team attacks comes from a leave-one-out majority of the confident (p ≥ 0.8) shot and goal calls. Each event's true side is the side its labelled team attacks. The votes are unanimous in all 10 halves (4–11 to 0).
+
+**Dev against test** (dev: visible events, "now" timing; test: distinct side windows from section 12's side check, variant B):
+
+| Kind | Dev, all calls | Dev, confident | Test, all calls | Test, confident |
+|---|---|---|---|---|
+| Shot | 101/106 (95%) | 57/57 | 72/76 (95%) | 53/54 |
+| Goal | 16/16 | 8/8 | 10/10 | 10/10 |
+| Corner | **38/38** | 22/22 | **40/56 (71%)** | 30/33 |
+| Free kick | **51/79 (65%)** | 18/20 | **33/41 (80%)** | 22/22 |
+| Offside | 22/25 | 7/7 | 15/21 | 10/15 |
+| All events, incl. not shown | 252/313 (81%) | 114/119 (96%) | | |
+
+- **Shots and goals reproduce; corners and free kicks don't.** So by the gate nothing was tuned.
+- Dev calls are less often confident: 38% of events against 65% on test, but they are as accurate when they are.
+
+**Why corners differ on test.**
+- Frames from the failing test corners show the camera panning toward the corner flag, so the goal can sit on the opposite side of the image from its end of the pitch.
+- Both test matches are at Stamford Bridge, so the stadium's camera was one suspect. Chelsea v Southampton, also at Stamford Bridge, rules it out: corners 10/10 (9 confident), shots 23/24, both halves' votes unanimous. Caveat: 9 of the 10 corners were at the same end.
+- **What the test misses are:** mostly a handful of Manchester United corners by one taker (Daley Blind) in one half, each asked two or three ways. Most have p(left) of 0.50–0.65, below the 0.8 threshold, so the runner never restricts on them. Confident test corners are 30/33.
+
+**Free kicks differ in what is asked, probably.** Dev takes every labelled free kick (about 22 per game, many in midfield). The challenge asks "now" about roughly 9 per game, presumably the dangerous ones. On dev the side call is barely above always-the-majority-side (65% against 52%), but confident calls are 18/20.
+
+**Threshold sweep.**
+
+| Corners at p ≥ | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 |
+|---|---|---|---|---|---|
+| Dev | 38/38 | 34/34 | 28/28 | 22/22 | 10/10 |
+| Test | 40/56 | 34/44 | 33/40 | 30/33 | 17/18 |
+
+Dev says a lower corner threshold would add only right calls. Test says that between 0.6 and 0.8 only 4 of 11 calls are right. Both samples are small and correlated, so the threshold stays at 0.8.
+
+**What it does show:** across five games and five stadiums, confident side calls are 96% right (114/119), close to test's 94%. That supports `--side-team` as submitted. The dev set would be the place to tune corners if more varied evidence turns up; it is not a stand-in for test's corners or free kicks.
