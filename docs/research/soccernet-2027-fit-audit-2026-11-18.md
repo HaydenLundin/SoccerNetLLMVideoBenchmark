@@ -742,3 +742,42 @@ Exploratory, from scratch scripts; no repo code changed.
 - **Why no time rule works:** the dev peaks are as weak (0.04–0.30; near zero in Tottenham v Liverpool) and spread from 34 s before the label to 36 s after it. Within one match they lean before the label; across matches the direction changes.
 - **Not scaled up:** about 100 substitutions would need about 16 GB of video and 2 hours of GPU time. If the true gain were about 10 points, that is about 14 challenge questions, or about 0.5 points of the score, and the runner would need about 25 windows per question instead of 4.
 - **Still useful:** shots, corners and free kicks share SoccerNet-v2's timestamps exactly, so a dev set of those kinds would be clean if they become worth tuning.
+
+### Which side the goal is on: `--side-team` (2026-12-01)
+
+For team and player questions about a corner, shot, goal, offside or free kick, the runner asks the model one extra question: is the goal the play is near on the left or the right of the image? The pre-match file gives the goal each team defends in each half, so the side names the attacking team. When the model is confident (p ≥ 0.8), the options are restricted to that team's players or name, and the answer is the usual argmax among them. The labels only score the answers; the side prompt holds no team, kit or option.
+
+**Side check on test (scratch, diagnostic), 296 eligible questions:**
+
+| Variant | Frames | Side correct | Always the majority side | Confident and correct |
+|---|---|---|---|---|
+| A: "which end of the pitch is the action at" | the question window, 8 frames, 448 px | 170 (57%) | 55% | 68/86 |
+| B: "is the goal on the left or right of the image" | the last 6 s (or 6 s around a named time), 6 frames, 896 px | 246 (83%) | 55% | 180/191 |
+
+- **By kind, variant B:** shot 108/114 (95%), goal 15/15, free kick 49/62 (79%), corner 59/84 (70%), offside 15/21.
+- **Selection caveat:** B was the second try, chosen on test. Its simulated event_team gain (19 gained, 3 lost against `video_v3_recall`) was seen before the runner was built. The player-question gains below were not.
+
+**In the runner: `--side-team`** (with `--side-sec 6`, `--side-frames 6`, `--side-width 896`, `--side-confidence 0.8`). `side_event_kind`, `side_window`, `side_messages` and `attacking_team` are in `processing/sn_vqa_2027_events.py`, and `option_team` (exact name match to a team or roster player) is in `processing/sn_vqa_2027.py`. Every eligible option resolves to a team on both splits. A team question and a player question about the same moment share one cached side query. Each prediction logs its side window, p(left) and team.
+
+**Full test run, `video_v4_side`** (`--recall-detector --side-team`), paired against `video_v3_recall`:
+
+| Subcategory | n | v3_recall | v4_side | Gained | Lost | McNemar p |
+|---|---|---|---|---|---|---|
+| event_team | 118 | 81 | 97 | 19 | 3 | 0.0009 |
+| event_player | 130 | 64 | 70 | 7 | 1 | 0.07 |
+| recall_event_player | 129 | 70 | 77 | 10 | 3 | 0.09 |
+| recall_event_time, counting, causal | 323 | 165 | 165 | 0 | 0 | 1 |
+| All | 700 | 380 | 409 | 36 | 7 | 9e-6 |
+
+- **Score: 48.30 → 52.23 (+3.93).** event_team 68.6% → 82.2%, event_player 49.2% → 53.8%, recall_event_player 54.3% → 59.7%.
+- **event_team matches the scratch simulation exactly** (19 gained, 3 lost), so the runner reproduces the check.
+- **296 side queries; 181 answers restricted** to one team.
+- **Time:** 7588 s (10.8 s per question) against 1426 s for `video_v3_recall`. The side queries don't explain that much; the challenge run below was faster than its predecessor. Not investigated.
+
+**Challenge run, `challenge_v4_side`** (same settings; 3247 s, 2.8 s per question):
+- **The submission is valid:** `validate_submission` reports no problems against `challenge.json`.
+- **324 side queries** (event_team 92, event_player 106, recall_event_player 126); **142 answers restricted** to one team. Against `challenge_v3_recall`, 53 answers changed in those three subcategories (15, 19 and 19).
+- **Expect a smaller gain than on test:** challenge team questions are mostly corners and free kicks, where the side was right 70% and 79% of the time on test; challenge player questions are mostly shots (95%).
+- **The two challenge runs aren't exactly repeatable.** 35 answers also changed in subcategories the side mode doesn't touch (recall_event_time 29, counting 5, causal 1). For each, the windows, prompt length and answer path are identical between the runs, and no code on those paths changed. 29 of the 35 are in second halves, 10 in game5's. On test the same comparison changed 0 of 323. Video seeking and non-deterministic GPU kernels are the suspects; not investigated. The effect on a score difference between the two submissions is likely a few tenths of a point.
+- **Logs stay local,** like `challenge_v3_recall`: `submission.json` repeats question text from the gated `challenge.json`.
+- **Leakage check:** base model, pre-match rosters and `defends` only. No QLoRA adapter, MES-5 routing or SoccerNet-v2 labels.
