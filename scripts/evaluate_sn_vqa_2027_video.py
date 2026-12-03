@@ -13,7 +13,8 @@ The answer is the argmax next-token logit over the option letters, as in the
 text-only baseline, so every prediction is valid. Runs are usually bit-identical,
 but now and then a process computes some scores differently. `fingerprint` in
 metrics.json hashes the logits for a fixed synthetic input; normal runs give
-f41ea2635a4f189d. It is meant to differ for an odd run, but hasn't met one yet.
+f41ea2635a4f189d. It was meant to flag an odd run, but the one odd run seen
+since gave the normal hash, so compare answers against an earlier run instead.
 
 With --recall-detector, recall_event_time questions ("Looking back, when did X
 last take a shot?") are answered differently: each option time gets a short
@@ -27,6 +28,11 @@ or free kick first ask which side of the image the goal is on, from a short,
 sharper window ending no later than the question time. If the model is confident,
 the pre-match file's playing directions give the attacking team, and the answer is
 the best-scoring option on that team. Research note section 12.
+
+With --count-prior, counting questions skip the model: the expected count comes
+from base rates (team events per minute, the question's time span, and for a
+player a share by roster position), and the option with the highest Poisson
+probability wins. processing/event_ledger.py; research note section 12.
 
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
@@ -53,6 +59,7 @@ from processing.sn_vqa_2027 import (
 )
 from processing.sn_vqa_2027_events import CLASS_SETS, LETTERS as CLASS_LETTERS, window_messages, recall_event_kind, option_window
 from processing.sn_vqa_2027_events import side_event_kind, side_window, side_messages, attacking_team
+from processing.event_ledger import parse_counting_question, count_prior_lambda, choose_count_option_by_prior
 from scripts.evaluate_sn_vqa_2027_text_only import LETTERS, format_clock, score_by_subcategory
 
 DECODE_STEP_SEC = 0.2  # keep at most 5 decoded frames per second before subsampling
@@ -148,6 +155,8 @@ def main():
     parser.add_argument("--side-width", type=int, default=896)
     parser.add_argument("--side-confidence", type=float, default=0.8,
                         help="Use the side only when p(left) or p(right) is at least this")
+    parser.add_argument("--count-prior", action="store_true",
+                        help="Answer counting questions from base rates, without the model")
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
@@ -271,10 +280,14 @@ def main():
     for i, rec in enumerate(records, 1):
         q = rec["question"]
         prematch = prematch_all.get(rec["match_key"])
-        kind = times = allowed = side = None
+        kind = times = allowed = side = lam = None
         if args.recall_detector and q["metadata"]["subcategory"] == "recall_event_time":
             kind, times = recall_event_kind(q["question"]), [option_time(o["text"]) for o in q["options"]]
-        if kind and all(times):
+        count_query = parse_counting_question(q["question"]) if q["metadata"]["subcategory"] == "counting" else None
+        if args.count_prior and count_query:
+            lam = count_prior_lambda(count_query, rec["half"], question_time_sec(q), prematch)
+            pred, window, n_frames, n_tokens = choose_count_option_by_prior(q["options"], lam), None, 0, 0
+        elif kind and all(times):
             pred, window, n_frames, n_tokens = answer_by_option_windows(rec, kind, times)
         else:
             kind = None
@@ -302,8 +315,11 @@ def main():
             "subcategory": q["metadata"]["subcategory"], "prediction": pred,
             "correct": pred == q.get("correct_option_id"),
             "window": window, "n_frames": n_frames, "prompt_tokens": n_tokens,
-            "answered_by": f"option windows, p({kind})" if kind else ("question, side team" if allowed else "question"),
+            "answered_by": ("count prior" if lam is not None else f"option windows, p({kind})" if kind
+                            else "question, side team" if allowed else "question"),
         })
+        if lam is not None:
+            rows[-1]["lambda"] = round(lam, 4)
         if side:
             rows[-1]["side"] = side
         if i % 25 == 0 or i == len(records):
@@ -324,7 +340,7 @@ def main():
         "recent_sec": args.recent_sec, "context_sec": args.context_sec,
         "recall_detector": args.recall_detector, "recall_window": args.recall_window, "recall_frames": args.recall_frames,
         "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
-        "side_width": args.side_width, "side_confidence": args.side_confidence,
+        "side_width": args.side_width, "side_confidence": args.side_confidence, "count_prior": args.count_prior,
         "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),

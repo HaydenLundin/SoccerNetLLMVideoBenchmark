@@ -891,3 +891,32 @@ No repo code changed. The runner already accepts `--model Qwen/Qwen3.5-9B` (9.65
 - **Answers:** the two models agree on 14 of 20. Of the 6 that differ, the 9B loses 2 the 4B got right and gains none. Twenty questions say nothing reliable about accuracy.
 - **Side query:** the 9B's goal-side calls are more confident (p(left) 0.84 where the 4B gave 0.53 on one clip). That pushes more answers past the 0.8 threshold, and on that clip the event_team answer goes wrong. The threshold was set on the 4B's calls, so the 9B would need its own.
 - **Not used on this machine.** The 9B would need a GPU with more memory, or a checkpoint that fits in 8 GB, before an accuracy run is worth its time.
+
+### Counting from base rates: `--count-prior` (2026-12-03)
+
+Code: `count_prior_lambda` and `choose_count_option_by_prior` in `processing/event_ledger.py` (test 13 in `scripts/test_event_ledger.py`), and `--count-prior` in the video runner. Counting questions skip the model: the expected count is (team events per minute of that kind) × (minutes in the question's span) × (for a player, a share by roster position), and the option with the highest Poisson probability wins. Inputs are the question, its options, its timestamp and the pre-match roster.
+
+**Why now.** Test's count options are always four consecutive numbers, but the challenge's are spread out, and many are implausible: "In the past 20 minutes, how many goals has Yaya Toure been involved in?" offers 6, 4, 3 and 1.
+
+**Rates and shares.**
+- Rates come from SoccerNet-v2 labels of 98 games: every other game of the 195 labelled games that are neither a test nor a challenge fixture (any season). Per team per 90 minutes: shots 10.8 (goals included), free kicks 12.5, corners 4.6, substitutions 2.8, cards 2.1, offsides 2.0, goals 1.7.
+- Player shares were set from general football knowledge before any scoring and haven't changed, e.g. a starting forward takes 20% of their team's shots and 35% of its offsides. A substitute or an unmatched name gets half a midfielder's share.
+
+**Test (real labels, held out):**
+
+| | Counting (84) |
+|---|---|
+| `video_v4_side` | 21 (25.0%) |
+| Always the smallest option | 21 (25.0%) |
+| `--count-prior` | **33 (39.3%)**: gained 18, lost 6, McNemar p 0.023 |
+
+- About +2.4 points of the test score. The runner reproduces the scratch script's 84 answers exactly.
+- It isn't the smallest-option rule, and the test option artefact (section 11) favours the largest option in some groups, not the smallest. Before this check I looked at the distribution of test's correct counts but changed nothing.
+- Weak spots: player corners 0/7 (the players asked about are the takers, who take far more than a 25% share) and team substitutions 1/8.
+
+**Challenge: no labels, so a CodaBench upload is the check.**
+- The prior changes 56 of 150 counting answers. It picks the smallest option in 119 of the 150 and "0" in 25.
+- A simulation on the 97 other games, with option sets shaped like the challenge's, gives 73–78% on team questions. That is optimistic: in it, a true count of 0 forces the right answer to be the smallest option. The challenge's option sets include 0 far less often than the simulation's for rare events (offsides 2/10, goals 1/4, against 71–79%), which suggests it mostly asks about teams and players that did the thing.
+- **Upload `challenge_v4_side_r2_count/submission.json`** (kept local): `challenge_v4_side_r2` with only the counting answers replaced, 56 differences. Its score against `r2`'s is the prior's effect alone.
+
+**The fingerprint missed an odd process.** The full challenge run with `--count-prior` (`challenge_v5_count`, 2895 s) gave the normal fingerprint `f41ea2635a4f189d`, yet only 136 of its 324 side scores match `r2`. Three side scores crossed the 0.8 threshold (e.g. 0.7982 became 0.8176), changing 3 answers outside counting. So a normal fingerprint doesn't mean a normal run; comparing against an earlier run's answers is the check that works. That is why the upload is built from `r2` rather than taken from this run.

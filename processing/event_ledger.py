@@ -19,6 +19,7 @@ forbid at inference; `from_soccernet_label` exists to map our spotting classes.
 Pure Python, no model or video dependencies.
 """
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -246,3 +247,59 @@ def choose_count_option(options: Sequence[Dict], count: int) -> Tuple[str, bool]
             return oid, True
     v, oid = min(values, key=lambda x: (abs(x[0] - count), x[0]))
     return oid, False
+
+
+# --- Base-rate prior for counting questions (no ledger, no video) ---------------
+#
+# Expected count = (team events per minute of that kind) x (minutes in the
+# question's scope) x (the player's share of the team's events, for a player).
+# The answer is the option with the highest Poisson probability. Inputs: the
+# question, its options, its timestamp and the pre-match roster, nothing else.
+
+# Events per team per minute, from SoccerNet-v2 labels of 98 games: every other
+# game of the 195 labelled games that are neither a test nor a challenge fixture
+# (any season). Shots include goals not already labelled as a shot within 5 s.
+COUNT_PRIOR_RATE_PER_MIN = {
+    "shot": 0.120064,
+    "free_kick": 0.138587,
+    "corner": 0.051520,
+    "goal": 0.018744,
+    "offside": 0.021795,
+    "substitution": 0.030723,
+    "card": 0.023347,
+}
+
+# A starting player's share of their team's events, by position. Set from general
+# football knowledge before any scoring, not fitted. A player not in the starting
+# lineup (or not found in the roster) gets half a midfielder's share.
+COUNT_PRIOR_PLAYER_SHARE = {
+    "shot": {"forward": 0.20, "midfielder": 0.08, "defender": 0.035, "goalkeeper": 0.002},
+    "goal": {"forward": 0.20, "midfielder": 0.08, "defender": 0.035, "goalkeeper": 0.002},
+    "offside": {"forward": 0.35, "midfielder": 0.08, "defender": 0.015, "goalkeeper": 0.001},
+    "free_kick": {"forward": 0.08, "midfielder": 0.12, "defender": 0.10, "goalkeeper": 0.12},
+    "corner": {"forward": 0.10, "midfielder": 0.25, "defender": 0.08, "goalkeeper": 0.001},
+}
+
+
+def count_prior_lambda(query: CountQuery, half: int, sec: float, prematch: Optional[Dict]) -> float:
+    """Expected count for a counting question asked at (half, sec) of video time."""
+    now_min = match_clock_sec(half, sec) / 60
+    minutes = now_min if query.window_minutes is None else min(query.window_minutes, now_min)
+    share = 1.0
+    teams = {prematch[s]["name"] for s in ("home", "away")} if prematch else set()
+    if query.subject not in teams:
+        table = COUNT_PRIOR_PLAYER_SHARE.get(query.kind, COUNT_PRIOR_PLAYER_SHARE["shot"])
+        position = None
+        for side in ("home", "away") if prematch else ():
+            for p in prematch[side]["players"]:
+                if query.subject in {p.get(k) for k in ("long_name", "name", "short_name")} and p.get("starting"):
+                    position = p.get("position")
+        share = table[position] if position in table else table["midfielder"] * 0.5
+    return max(COUNT_PRIOR_RATE_PER_MIN[query.kind] * minutes * share, 1e-6)
+
+
+def choose_count_option_by_prior(options: Sequence[Dict], lam: float) -> str:
+    """Option id with the highest Poisson(lam) probability; the smaller count on a tie."""
+    def log_pmf(k: int) -> float:
+        return k * math.log(lam) - lam - math.lgamma(k + 1)
+    return max(options, key=lambda o: (log_pmf(int(o["text"])), -int(o["text"])))["id"]

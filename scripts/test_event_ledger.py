@@ -23,6 +23,9 @@ from processing.event_ledger import (
     choose_count_option,
     from_soccernet_label,
     ledgers_from_now_questions,
+    count_prior_lambda,
+    choose_count_option_by_prior,
+    COUNT_PRIOR_RATE_PER_MIN,
 )
 from processing.sn_vqa_2027 import iter_questions
 
@@ -222,10 +225,35 @@ def test_half_time_boundary():
     print("  [PASS] stoppage events visible after the break, never the reverse; windows keep real length")
 
 
+def test_count_prior():
+    print("\n--- 13. Base-rate prior: expected count from scope, kind and position ---")
+    pm = {"home": {"name": "Chelsea", "players": [
+              {"long_name": "Diego Costa", "name": "Costa D.", "short_name": "Costa", "starting": True, "position": "forward"},
+              {"long_name": "Loic Remy", "name": "Remy L.", "short_name": "Remy", "starting": False, "position": None}]},
+          "away": {"name": "Liverpool", "players": []}}
+    shot = COUNT_PRIOR_RATE_PER_MIN["shot"]
+    close = lambda a, b: abs(a - b) < 1e-9
+    # whole match at the start of the second half = 45 minutes
+    assert close(count_prior_lambda(CountQuery("shot", "Chelsea", "had", None), 2, 0, pm), shot * 45)
+    # a 10-minute window 5 minutes in covers only 5 minutes; 0 minutes is not "since kick-off"
+    assert close(count_prior_lambda(CountQuery("shot", "Chelsea", "had", 10), 1, 300, pm), shot * 5)
+    assert count_prior_lambda(CountQuery("shot", "Chelsea", "had", 0), 1, 300, pm) < 1e-5
+    # a starting forward takes 20% of team shots; a substitute or unknown name half a midfielder's 8%
+    assert close(count_prior_lambda(CountQuery("shot", "Costa", "taken", None), 2, 0, pm), shot * 45 * 0.20)
+    assert close(count_prior_lambda(CountQuery("shot", "Loic Remy", "taken", None), 2, 0, pm), shot * 45 * 0.04)
+    assert close(count_prior_lambda(CountQuery("shot", "Nobody", "taken", None), 2, 0, pm), shot * 45 * 0.04)
+    opts = [{"id": "o1", "text": "3"}, {"id": "o2", "text": "0"}, {"id": "o3", "text": "6"}, {"id": "o4", "text": "1"}]
+    assert choose_count_option_by_prior(opts, 0.3) == "o2"   # mode 0
+    assert choose_count_option_by_prior(opts, 2.0) == "o4"   # P(1) > P(3) at lambda 2
+    assert choose_count_option_by_prior(opts, 3.0) == "o1"
+    assert choose_count_option_by_prior(opts, 1.0) == "o2"   # P(0) = P(1): the smaller count
+    print("  [PASS] scope, position shares and the Poisson pick")
+
+
 # --- Optional official-file coverage -----------------------------------------
 
 def check_official(official_dir: Path):
-    print(f"\n--- 13. Parser coverage on official files in {official_dir} ---")
+    print(f"\n--- 14. Parser coverage on official files in {official_dir} ---")
     for name in ("test_GT.json", "challenge_public.json"):
         ref = json.loads((official_dir / name).read_text(encoding="utf-8"))
         counting = [r for r in iter_questions(ref) if r["question"]["metadata"]["subcategory"] == "counting"]
@@ -263,6 +291,7 @@ def run_all_tests(official_dir=None):
     test_goal_counts_as_shot()
     test_ledger_from_now_questions()
     test_half_time_boundary()
+    test_count_prior()
     if official_dir is not None:
         check_official(official_dir)
     print("\n" + "=" * 60)
