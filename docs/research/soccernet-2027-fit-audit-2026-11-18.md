@@ -854,3 +854,40 @@ From scratch scripts; no repo code changed. The aim was to tune the side query f
 Dev says a lower corner threshold would add only right calls. Test says that between 0.6 and 0.8 only 4 of 11 calls are right. Both samples are small and correlated, so the threshold stays at 0.8.
 
 **What it does show:** across five games and five stadiums, confident side calls are 96% right (114/119), close to test's 94%. That supports `--side-team` as submitted. The dev set would be the place to tune corners if more varied evidence turns up; it is not a stand-in for test's corners or free kicks.
+
+### Reading shirt numbers for event_player: a weak signal, not used (2026-12-03)
+
+From scratch scripts; no repo code changed. A test-only diagnostic: `video_v4_side` gets 70 of 130 event_player questions right (53.85), and MatchLive's lead there comes from a jersey-number classifier. The question was whether the 4B can read shirt numbers well enough to pick the player without a detector.
+
+**Setup.**
+- Each event_player question's window comes from `question_window` (16 s recent, 60 s context), as in the runner.
+- The model sees only the frames and is asked to list every shirt number it can read (greedy, up to 96 tokens). The question, options and player names are not in the prompt. Clock times are stripped from the reply, and the integers 1–99 are kept.
+- Each option's shirt number comes from the prematch roster.
+- Two variants: 8 frames at 896 px, and the last 4 of those frame times at 1280 px.
+- The rule tested: if exactly one allowed option's number was read, answer that player; otherwise keep `video_v4_side`'s answer. Allowed options are the side team's when `--side-team` restricted the question, otherwise all four.
+
+| Variant | Numbers read per question | Correct player's number read | A wrong option's read | Rule applied | Rule vs `video_v4_side` (70/130) |
+|---|---|---|---|---|---|
+| 8 frames, 896 px | 5.8 (none in 0) | 55/130 (42%) | 114/390 (29%) | 53 | 75/130: gained 9, lost 4, McNemar p 0.27 |
+| 4 frames, 1280 px | 4.3 (none in 8) | 44/130 (34%) | 87/390 (22%) | 50 | 77/130: gained 13, lost 6, McNemar p 0.17 |
+
+- **The correct player's number is read more often than a wrong option's, but not by much.** Many read numbers belong to players who aren't the answer: the window shows many players, and nothing ties a number to the event.
+- **Neither variant beats `video_v4_side` significantly,** and the rule was chosen while looking at these test answers, so +5 to +7 questions is an upper estimate.
+- **Not used.** A number becomes useful once it is tied to the player at the event (detection and tracking, as MatchLive does). Reading every number in the frame isn't enough.
+
+### Qwen3.5-9B on this GPU: too slow to use (2026-12-03)
+
+No repo code changed. The runner already accepts `--model Qwen/Qwen3.5-9B` (9.65B parameters, 19.3 GB download), loaded in nf4 like the 4B. Smoke test: `--recall-detector --side-team --limit 20` on test, on the 8 GB laptop GPU.
+
+| | Qwen3.5-4B (`video_v4_side`, first 20) | Qwen3.5-9B |
+|---|---|---|
+| GPU memory | about 4.5 GB | 7.94 of 8.19 GB, plus about 2 GB of shared system memory |
+| Time per question | 10.8 s | 185 s (3709 s for 20) |
+| Correct | 15/20 | 13/20 |
+| Answers restricted by `--side-team` | 7 | 11 |
+| Fingerprint | `f41ea2635a4f189d` | `df05937bf227c15a` (a different model, so expected) |
+
+- **Memory:** the 9B overflows the card. Windows moves the overflow into system memory, read over PCIe, so the run is about 17 times slower. At that rate the 700 test questions take about 36 hours, and the challenge (4B: 2.85 s per question) about 15.
+- **Answers:** the two models agree on 14 of 20. Of the 6 that differ, the 9B loses 2 the 4B got right and gains none. Twenty questions say nothing reliable about accuracy.
+- **Side query:** the 9B's goal-side calls are more confident (p(left) 0.84 where the 4B gave 0.53 on one clip). That pushes more answers past the 0.8 threshold, and on that clip the event_team answer goes wrong. The threshold was set on the 4B's calls, so the 9B would need its own.
+- **Not used on this machine.** The 9B would need a GPU with more memory, or a checkpoint that fits in 8 GB, before an accuracy run is worth its time.
