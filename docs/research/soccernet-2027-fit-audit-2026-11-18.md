@@ -968,3 +968,46 @@ The runner shows these questions the last 60 s as 8 frames at 448 px, about one 
 - These were three coarse outcomes. The challenge has four finer ones (saved against hit the post, deflected over against went over), and its "how was the goal scored" questions weren't tested.
 - If the detector view's gain carried over in full, it would be worth about +1 point of the score. So no runner change.
 - **If this is picked up again,** better shot-finding is the open part: for example overlapping windows, or the latest strong peak instead of the highest. Tune that on some of the five games and confirm once on the rest.
+
+### A position prior for player questions: not significant (2026-12-04)
+
+From scratch scripts; no repo code changed. The player questions are now the largest pool left: `event_player` 53.85 and `recall_event_player` 59.69 on test, about 14 points of the score, and 373 of the challenge's questions. Of those 373, 164 are about shots, 85 substitutions, 42 cards, 34 goals, 34 offsides and 14 injuries; none are about corners or free kicks.
+
+**Why a prior.** On test, the model's player picks lean toward defenders more than the answers do:
+
+| Test, `video_v4_side` | Forward | Midfielder | Defender | Substitute |
+|---|---|---|---|---|
+| Shots, correct player | 26 | 28 | 18 | 4 |
+| Shots, picked player | 21 | 20 | 29 | 6 |
+| Offsides, correct player | 6 | 8 | 0 | 0 |
+| Offsides, picked player | 2 | 7 | 4 | 1 |
+
+**Substitutions have little left.** The options are already all substitutes for "who came on" and all starters for "who went off", except in 19 challenge "substituted out" questions (4 on test). There the model already picks a starter in 16 of 19.
+
+**The rule, fixed before scoring.**
+- **Scope:** player questions about a shot, goal or offside, the challenge's player kinds that have a share. Questions naming a corner or free kick are left out.
+- **Score per option:** the model's softmax probability over the option letters × the `--count-prior` player share for that kind. A substitute or an unmatched name gets half a midfielder's share, as in `count_prior_lambda`.
+- **The side restriction still applies:** options outside the side team stay excluded when `--side-team` restricted the question.
+- **Separately:** in "substituted out" questions whose options mix starters and substitutes, only starters are allowed.
+- **The gate:** a significant gain over the model alone.
+
+**The run.** `video_v4_side`'s current logs keep only the pick, so I reran the two player subcategories on test (`--recall-detector --side-team`, 988 s). This used a scratch copy of the runner whose only change is logging each question's option probabilities.
+
+| Test, in scope | n | Model alone | With the rule | Gained / lost | McNemar p |
+|---|---|---|---|---|---|
+| Shot | 76 | 42 | 44 | 8 / 6 | 0.79 |
+| Goal | 10 | 7 | 9 | 2 / 0 | 0.5 |
+| Offside | 14 | 6 | 9 | 3 / 0 | 0.25 |
+| "Substituted out", starters only | 4 | 2 | 2 | 0 / 0 | 1 |
+| **All** | **104** | **57** | **64** | **13 / 6** | **0.17** |
+
+- **It misses the gate.** On test, `event_player` would go from 53.08% to 55.38% and `recall_event_player` from 59.69% to 62.79%, about +0.9 points of the score, but the gain isn't significant.
+- **Shots, 164 of the challenge's 232 in-scope questions, are flat.** So the expected challenge gain is smaller still.
+- **Goals and offsides only gain (5 / 0),** but 24 questions can't tell that from chance. Narrowing the rule to them now would be a choice made after seeing test.
+- **Not adopted.**
+
+**The drift showed up on test.**
+- The rerun had the normal fingerprint `f41ea2635a4f189d` and matched `video_v4_side` on 258 of 259 answers. But only 79 of 197 side scores were bit-identical (median difference 0.007, largest 0.062).
+- One side score went from p(right) 0.818 to 0.798, below the 0.8 threshold, which changed one `event_player` answer from right to wrong.
+- Until now, test reruns had matched exactly, and the drift had only been seen on the challenge.
+- The prior comparison isn't affected: both columns use this rerun's own probabilities.
