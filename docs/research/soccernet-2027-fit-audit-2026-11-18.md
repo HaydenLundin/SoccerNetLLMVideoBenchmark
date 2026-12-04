@@ -920,3 +920,51 @@ Code: `count_prior_lambda` and `choose_count_option_by_prior` in `processing/eve
 - **Upload `challenge_v4_side_r2_count/submission.json`** (kept local): `challenge_v4_side_r2` with only the counting answers replaced, 56 differences. Its score against `r2`'s is the prior's effect alone.
 
 **The fingerprint missed an odd process.** The full challenge run with `--count-prior` (`challenge_v5_count`, 2895 s) gave the normal fingerprint `f41ea2635a4f189d`, yet only 136 of its 324 side scores match `r2`. Three side scores crossed the 0.8 threshold (e.g. 0.7982 became 0.8176), changing 3 answers outside counting. So a normal fingerprint doesn't mean a normal run; comparing against an earlier run's answers is the check that works. That is why the upload is built from `r2` rather than taken from this run.
+
+### Causal reasoning: a closer look at the shot helps, but finding the shot is the weak link (2026-12-04)
+
+From scratch scripts; no repo code changed. Causal reasoning is still at chance with video (`video_v4_side`: 10 of 39 on test), so it has the most headroom left, about 12 points of the score.
+
+**What the challenge asks.** Read from `challenge.json` (kept local), roughly 20 of its 50 causal questions ask how a shot or header ended (saved, wide, post, blocked) and roughly 15 how a goal was scored. The rest are about restarts, cards, injuries and disallowed goals.
+
+**The play is inside the runner's window.** SoccerNet-v2 labels of the challenge's own games, aggregate timing only, in the 60 s before each causal question:
+
+| Label | Questions with one | Median seconds before the question |
+|---|---|---|
+| Shots on target | 31 | 15 |
+| Goal | 16 | 14 |
+| Corner | 17 | 17 |
+| Shots off target | 15 | 2 |
+
+The runner shows these questions the last 60 s as 8 frames at 448 px, about one frame every 7.5 s, so the end of the shot usually falls between frames.
+
+**Ruled out before the check:**
+- **Commentary audio:** the challenge videos have no audio track; the test videos do (Vorbis, 48 kHz).
+- **A counting prior that never answers 0:** test's correct count is 0 in 21 of 84 questions.
+- **A dedicated dev split:** only test and challenge are released, and test's 39 causal questions are in a different style (section 12).
+
+**Dev check.**
+- **Shots:** every SoccerNet-v2 "Shots on target", "Shots off target" and "Goal" label in the five games of the side dev set (Man Utd v Arsenal, Liverpool v West Ham, Southampton v Man Utd, Chelsea v Southampton, Tottenham v Liverpool). A goal's own shot label (same team, within 10 s before it) is dropped. That leaves 107 shots: 48 missed the target, 43 were saved, 16 were goals.
+- **Question:** "What happened to {team}'s last shot?" with three options (a goal; on target and saved; wide, over or blocked) in a fixed random order per shot. It is asked at the label + 3 s and + 14 s, and built and scored as the runner does: `build_messages`, then the argmax over option letters.
+- **Three views:**
+  - the runner's current view: the last 60 s, 8 frames, 448 px;
+  - centred on the real shot: from the label − 3 s to the label + 7 s (or the question time if earlier), 12 frames, 672 px;
+  - centred on the detector's shot: the same span, centred on the 4 s window with the highest v2 p(shot) among those ending by the question time. The windows lie on a fixed 4 s grid and use 12 frames at 448 px, as `--recall-detector` does.
+- **The gate, set before the run:** the detector view must beat the current view significantly.
+
+| View | Question at label + 3 s | Question at label + 14 s |
+|---|---|---|
+| The runner's current view | 46 (43.0%) | 47 (43.9%) |
+| Centred on the real shot | 52 (48.6%), p 0.33 | **60 (56.1%): gained 16, lost 3, p 0.004** |
+| Centred on the detector's shot | 53 (49.5%): gained 13, lost 6, p 0.17 | 55 (51.4%): gained 14, lost 6, p 0.12 |
+
+- **The runner's current view is no better than always answering "missed"** (48/107, 44.9%).
+- **A closer look at the right moment helps.** At + 14 s, goals go from 9/16 to 14/16 and saves from 9/43 to 17/43.
+- **The detector view misses the gate.** Its peak is within 4 s of the label for 58 shots at + 3 s and 67 at + 14 s; the median peak p(shot) is only 0.03–0.05.
+- **Where the detector finds the shot, its view nearly matches the real-shot view.** At + 14 s, on those 67 shots it scores 35, against 39 for the real-shot view and 27 for the current view. On the other 40 the three views score 20, 21 and 20.
+- **The smoke test changed one setting:** the detector windows went from 8 frames to the runner's 12 after a three-shot smoke test, before the full run.
+
+**What it means for the challenge.**
+- These were three coarse outcomes. The challenge has four finer ones (saved against hit the post, deflected over against went over), and its "how was the goal scored" questions weren't tested.
+- If the detector view's gain carried over in full, it would be worth about +1 point of the score. So no runner change.
+- **If this is picked up again,** better shot-finding is the open part: for example overlapping windows, or the latest strong peak instead of the highest. Tune that on some of the five games and confirm once on the rest.
