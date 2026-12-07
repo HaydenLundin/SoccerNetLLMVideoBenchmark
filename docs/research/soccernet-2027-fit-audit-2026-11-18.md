@@ -1090,3 +1090,26 @@ Changing which frames the time detector sees flipped 52 of 192 test picks with n
 - **What it would be worth:** +5 on `recall_event_time` (134 to 139 of 200), about +0.4 points on the six-subcategory mean.
 - **More fresh data would need a download:** every other game with local video is a test or challenge match.
 - **Decision:** kept out of the runner, since it missed the pre-set gate. Revisit only with fresh dev games.
+
+### recall_event_time on challenge-shaped layouts: the runner holds, a 2 s window doesn't help (2026-12-07)
+
+The challenge packs its options tighter than test for every event kind: median gap 6–7 s against 10 s, 10th percentile 5 s against 8 s (90th: 16 s against 12 s; no gap under 4 s on either). recall_event_time is 493 of the challenge's 1158 questions, so a test-shaped estimate could overstate it.
+
+**Dev set, fixed before the run:**
+- **Events:** the same 273 SoccerNet-v2 shots, corners and free kicks in the five side-dev games as above.
+- **Layouts:** each event gets one option set drawn (seed 0) from the challenge's own `recall_event_time` questions of the same kind, all in one half. The challenge answers are hidden, so the correct option is placed at a random index (uniform, as on test), and the other options and the question time keep their offsets from it. No challenge labels are used.
+- **Arms:** the runner's 4 s window against a 2 s window, both with 12 frames requested at 448 px and the matching window prompt. At the runner's 0.2 s decode step the 2 s window holds 9–10 frames, so it gets those.
+- **Gate:** the 2 s window beats the 4 s, exact two-sided McNemar p < 0.05. Also reported: the 4 s runner here against the same events on test-shaped layouts.
+
+**Result** (273 questions, 35 min):
+
+| | Correct | Corner | Free kick | Shot |
+|---|---|---|---|---|
+| 4 s, test-shaped layouts (section above) | 151 (55.3%) | 35/48 | 41/118 | 75/107 |
+| **4 s, challenge-shaped (the runner)** | **146 (53.5%)** | 39/48 | 42/118 | 65/107 |
+| 2 s, challenge-shaped | 138 (50.5%) | 35/48 | 38/118 | 65/107 |
+
+- **The 2 s window fails the gate:** it gains 29 and loses 37 (p 0.39). Not adopted.
+- **The runner mostly holds on challenge-shaped layouts:** 146 against 151 on the same events, 27 / 32 paired (p 0.60). So the tighter challenge options don't cost much overall.
+- **Shots may be the exception (exploratory, by kind after the fact):** 65 against 75, 8 / 18 paired (p 0.076). Shots are 195 of the challenge's recall questions, so if it is real it costs about 9 points on shot questions, roughly 0.6 of the score. Corners (7 / 3) and free kicks (12 / 11) don't move.
+- Layouts whose smallest gap is 6 s or less: 120 right of 231; above 6 s: 26 of 42.
