@@ -1113,3 +1113,23 @@ The challenge packs its options tighter than test for every event kind: median g
 - **The runner mostly holds on challenge-shaped layouts:** 146 against 151 on the same events, 27 / 32 paired (p 0.60). So the tighter challenge options don't cost much overall.
 - **Shots may be the exception (exploratory, by kind after the fact):** 65 against 75, 8 / 18 paired (p 0.076). Shots are 195 of the challenge's recall questions, so if it is real it costs about 9 points on shot questions, roughly 0.6 of the score. Corners (7 / 3) and free kicks (12 / 11) don't move.
 - Layouts whose smallest gap is 6 s or less: 120 right of 231; above 6 s: 26 of 42.
+
+### Finding the shot for causal questions: no better rule (2026-12-07)
+
+The causal check (2026-12-04) found that a close look at the real shot helps, but that the detector finds the shot (peak within 4 s of the label) for only 67 of 107 shots at + 14 s. This follow-up looks for a better rule on the same saved p(shot) curves (a 4 s grid from 46 s before the shot to 14 s after; offline, no GPU).
+
+**Fixed before scoring:**
+- **Found:** the chosen window's centre within 4 s of the label, using only windows that end by the question time. Lag + 14 s is primary (the challenge's median); + 3 s is reported.
+- **Rules:** the highest p(shot) (current); the latest window with p >= α × the max, α from 0.9 to 0.1; the argmax of a 3-window moving mean (in place of overlapping windows).
+- **Split by game:** tune on Man Utd-Arsenal, Liverpool-West Ham and Southampton-Man Utd (59 shots); hold out Chelsea-Southampton and Tottenham-Liverpool (48). The best tune count picks the rule, ties to the simpler one.
+- **Gate 1:** on the held-out games, the chosen rule finds more shots than the highest, exact McNemar p < 0.05. Only if it passes, **gate 2:** the outcome question on that rule's view beats the runner's current view (GPU).
+
+**Result:**
+
+| + 14 s | Highest | Moving mean | Latest, α 0.9 / 0.8 / 0.7 / 0.6 / 0.5 / 0.4 / 0.3 |
+|---|---|---|---|
+| Tune games, found (59) | 38 | 30 | 39 / 41 / **42** / 40 / 40 / 38 / 32 |
+
+- **Gate 1 fails:** on the held-out games, latest 0.7 finds 30 of 48 against 29 for the highest (+1 / -0). The GPU step didn't run.
+- At + 3 s the latest rule does better (66 against 58 of all 107, +8 / -0), but that lag wasn't the primary one, and those numbers include the tune games. At + 3 s the shot's own window is among the last few, so "latest" favours it almost by construction.
+- **The limit is the signal, not the rule:** p(shot) is weak (median peak 0.03–0.05), and at + 14 s, 23 of 107 shots are found by none of the rules tried (α down to 0.2). Causal questions stay on the runner's current view.
