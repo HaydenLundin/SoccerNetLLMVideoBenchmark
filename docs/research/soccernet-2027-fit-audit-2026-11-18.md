@@ -1011,3 +1011,42 @@ From scratch scripts; no repo code changed. The player questions are now the lar
 - One side score went from p(right) 0.818 to 0.798, below the 0.8 threshold, which changed one `event_player` answer from right to wrong.
 - Until now, test reruns had matched exactly, and the drift had only been seen on the challenge.
 - The prior comparison isn't affected: both columns use this rerun's own probabilities.
+
+### Run-to-run drift: the cause, and a fix in the runner (2026-12-04)
+
+Code: the video runner now empties PyTorch's CUDA cache (`torch.cuda.empty_cache()`) before every forward pass. Found with a scratch harness: one process loads the model as the runner does, computes the fingerprint, then scores a fixed list of real test inputs (the first 16 side windows of `video_v4_side`, 6 frames at 896 px, and 8 `event_player` question inputs, 8 frames at 448 px) and hashes each input's logits.
+
+**Not kernel autotuning.**
+- 12 separate processes gave bit-identical results on all 24 inputs, matching `video_v4_side`'s side scores. Their autotuned choices for the l2norm, cumsum and `recompute_w_u` kernels varied from process to process without changing a bit.
+- fla can pin its kernel configurations (`FLA_CACHE_MODE=default` with a `FLA_CONFIG_DIR` of per-kernel JSON files). Pinning the usual choices reproduced the unpinned results exactly. Changing one kernel at a time, only `chunk_fwd_kernel_o` at BK/BV 64 changed the scores, and it also changed the fingerprint, which the odd runs never did. No pinned variant reproduced the odd values.
+
+**The allocator's state.** Each line is one harness process, against the normal results:
+
+| Before the 16 side windows | Side scores like the normal process |
+|---|---|
+| Nothing (12 processes) | 16/16 |
+| The same windows again, in reverse order | 16/16 |
+| 6 question inputs scoring only the last position | 16/16 |
+| 2 GB of other GPU memory held (1.6 GB left free) | 16/16 |
+| 6 question inputs scoring every position, as the runner's question path does | **0/16**: the odd rerun's values, e.g. 0.5622, 0.0534, 0.148 where the normal process gives 0.5312, 0.0373, 0.1645 |
+| A 2 GB block allocated and freed, filled with 0, 1 or 7.5 | **0/16**, the same odd values for all three fills |
+| The 6 all-position inputs, then `torch.cuda.empty_cache()` | 16/16 |
+
+- A large freed block left in PyTorch's cache, such as the logits for every position of a question prompt, makes later forward passes compute differently. Clearing the cache restores the normal values.
+- What the block held makes no difference, so it isn't a read of uninitialized memory. Which kernel behaves differently in a reused block wasn't traced.
+- **This explains the earlier observations.** Whether a large block is free at a given moment depends on which questions ran before, so runs of different makeup drift, and the first-run fingerprint never sees it.
+
+**The fix, checked in the real runner** (`--recall-detector --side-team`):
+
+| Run | Questions | Time | Against `video_v4_side` |
+|---|---|---|---|
+| A: `event_player`, `recall_event_player` | 259 | 605 s | all 259 answers and 197 side scores identical |
+| B: plus `event_team` | 377 | 695 s | all 377 answers and 296 side scores identical |
+| Today's earlier rerun of A, without the fix | 259 | 988 s | 258 answers and 79 of 197 side scores identical |
+
+- A and B agree with each other on every shared answer and side score, so the question mix no longer matters.
+- `video_v4_side` and `challenge_v4_side_r2` were normal runs, so the submission files built from them stand. `challenge_v4_side` and `challenge_v5_count` were odd ones.
+- **Challenge check:** with the fix, the runner reran the challenge's `event_team`, `event_player` and `recall_event_player` questions (465 questions, 1014 s). All 465 answers and all 324 side scores match `challenge_v4_side_r2` exactly. Against the odd runs, 444 answers (`challenge_v4_side`) and 462 answers (`challenge_v5_count`) match, and only 141 and 136 of the 324 side scores.
+- **Faster too:** the same 259 questions took 605 s instead of 988 s. The earlier unexplained slow runs may have been this allocator state as well; not measured.
+- The fingerprint stays in `metrics.json` as a check on the machine and libraries; it doesn't detect this drift.
+- CPU tests pass (`test_sn_vqa_2027.py`, `test_sn_vqa_2027_events.py`, `test_event_ledger.py`).

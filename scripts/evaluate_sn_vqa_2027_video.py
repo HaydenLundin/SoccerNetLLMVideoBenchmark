@@ -10,11 +10,13 @@ roster) and the pre-match facts. No other question, answer or label is an input,
 so it stays within RULES.md's permitted inputs under either reading.
 
 The answer is the argmax next-token logit over the option letters, as in the
-text-only baseline, so every prediction is valid. Runs are usually bit-identical,
-but now and then a process computes some scores differently. `fingerprint` in
-metrics.json hashes the logits for a fixed synthetic input; normal runs give
-f41ea2635a4f189d. It was meant to flag an odd run, but the one odd run seen
-since gave the normal hash, so compare answers against an earlier run instead.
+text-only baseline, so every prediction is valid. Every forward pass starts with
+an empty CUDA cache: scores used to depend on whether PyTorch's allocator held a
+large freed block (left by an earlier full-logits pass), so the same question could
+score differently in runs of different makeup. `fingerprint` in metrics.json hashes
+the logits for a fixed synthetic input (f41ea2635a4f189d on this machine); it never
+caught that drift, so compare answers against an earlier run as well.
+Research note section 12, run-to-run drift.
 
 With --recall-detector, recall_event_time questions ("Looking back, when did X
 last take a shot?") are answered differently: each option time gets a short
@@ -198,15 +200,15 @@ def main():
     class_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in CLASS_LETTERS[: len(class_keys)]]
 
     def fingerprint():
-        """Hash of the logits for a fixed synthetic input. Most processes compute bit-identical scores,
-        but now and then one computes some differently (research note section 12, run-to-run drift);
-        a different hash is meant to flag such a run without rerunning it."""
+        """Hash of the logits for a fixed synthetic input, to compare the machine and library setup between runs.
+        It runs first, on an empty cache, so it never showed the allocator drift (research note section 12)."""
         import hashlib
         import numpy as np
         from PIL import Image
         y, x = np.mgrid[0:252, 0:448]
         images = [Image.fromarray(np.stack([(3 * x + 40 * i) % 256, (5 * y + 25 * i) % 256, (x + y + 60 * i) % 256],
                                            -1).astype(np.uint8)) for i in range(8)]
+        torch.cuda.empty_cache()  # every forward starts on an empty cache; see the module docstring
         inputs = processor.apply_chat_template(
             window_messages(images, 4.0),
             add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt", enable_thinking=False,
@@ -227,6 +229,7 @@ def main():
             frames = videos.frames(rec["match_key"], half, span[0], span[1], args.recall_frames, args.frame_width) if span else []
             p = 0.0
             if frames:
+                torch.cuda.empty_cache()
                 inputs = processor.apply_chat_template(
                     window_messages([image for _, image in frames], args.recall_window),
                     add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt",
@@ -256,6 +259,7 @@ def main():
             frames = videos.frames(rec["match_key"], half, s, e, args.side_frames, args.side_width)
             if not frames:
                 return None, None
+            torch.cuda.empty_cache()
             inputs = processor.apply_chat_template(
                 side_messages([image for _, image in frames], kind),
                 add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt", enable_thinking=False,
@@ -293,6 +297,7 @@ def main():
             kind = None
             half_shown, start, end = question_window(rec, args.recent_sec, args.context_sec)
             frames = videos.frames(rec["match_key"], half_shown, start, end, args.frames, args.frame_width)
+            torch.cuda.empty_cache()
             inputs = processor.apply_chat_template(
                 build_messages(rec, frames, half_shown, prematch),
                 add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt",
