@@ -1050,3 +1050,43 @@ Code: the video runner now empties PyTorch's CUDA cache (`torch.cuda.empty_cache
 - **Faster too:** the same 259 questions took 605 s instead of 988 s. The earlier unexplained slow runs may have been this allocator state as well; not measured.
 - The fingerprint stays in `metrics.json` as a check on the machine and libraries; it doesn't detect this drift.
 - CPU tests pass (`test_sn_vqa_2027.py`, `test_sn_vqa_2027_events.py`, `test_event_ledger.py`).
+
+### Averaging frame samplings for recall_event_time: no gain (2026-12-07)
+
+Changing which frames the time detector sees flipped 52 of 192 test picks with no change in accuracy, so averaging p(kind) over several samplings looked like a cheap way to cut that noise.
+
+**Dev set, fixed before the run:**
+- **Events:** SoccerNet-v2 shots (on/off target and goals; a shot within 10 s before its team's goal dropped), corners and free kicks in the five side-dev games (none a test or challenge match). These kinds use v2's own timestamps in SN-VQA, so a label is a clean answer time.
+- **Questions:** each event gets one test `recall_event_time` option layout of the same kind and half (seed 0), with the correct option at the label's second. Labels place the layout and score answers; they never enter a prompt.
+- **Scoring:** the runner's `--recall-detector` exactly: `option_window` (4 s), 12 frames at 448 px, the v2 window prompt, p(kind), with the cache cleared before each forward.
+- **Samplings:** the same window shifted earlier by 0, 1/9 and 2/9 s, so each keeps different frames of nearly the same span.
+- **Gate:** the mean of the three beats phase 0 alone (the runner), exact two-sided McNemar p < 0.05.
+
+**Result** (273 questions, 72 min):
+
+| Rule | Correct | Corner | Free kick | Shot | vs phase 0 |
+|---|---|---|---|---|---|
+| Phase 0 (the runner) | 151 (55.3%) | 35/48 | 41/118 | 75/107 | |
+| Phase 1 alone | 149 | 36 | 41 | 72 | +17 / -19, p 0.87 |
+| Phase 2 alone | 155 | 35 | 49 | 71 | +18 / -14, p 0.60 |
+| Mean of phases 0-1 | 152 | 36 | 43 | 73 | +9 / -8, p 1 |
+| Mean of all three | 153 (56.0%) | 35 | 46 | 72 | +8 / -6, p 0.79 |
+
+- **The gate fails.** One resampling changes 48 of 273 picks (phase 1 against phase 0), and the three-way mean changes 29, but the gains and losses cancel (+8 / -6), so accuracy barely moves. Not added to the runner.
+- **Free kicks are the weak kind:** 41/118 (35%), near the 25% of a blind pick, against 73% for corners and 70% for shots.
+- **Most errors are far, not next-door:** of the 77 free-kick errors, 74 pick an option more than 10 s from the answer and 53 pick an earlier one. Shots: 29 of 32 errors more than 10 s away. A plausible reading, not tested: a window on the foul and the stoppage before a free kick looks like a free kick to the model.
+
+**Follow-up: do the wrong free-kick picks land on the foul?** (labels only, the same 273 questions)
+- **Test, fixed before the run:** for each of the 77 wrong free-kick picks, near = a v2 `Foul` label within 5 s of the option. Compare the picked option against the two unpicked wrong options of the same question, with a two-sided sign test on the per-question difference.
+- **Result: no.** 16 of 77 picks sit near a foul, against 14 of 154 unpicked wrong options. The pick is nearer in 16 questions and farther in 11 (p 0.44).
+- **A lead, found after the test (exploratory, not confirmed):** the pick falls inside the stoppage, from 5 s before the answer's preceding foul up to the kick, in 49 of 77 questions, against 76 of 154 unpicked wrong options. Paired: inside more often in 30 questions, less in 15 (sign p 0.036). This wasn't the pre-set test, so it needs fresh data before it counts.
+- **Why the stoppage matters:** the median gap from foul to kick is 33 s (quartiles 16 and 55 s), and half of all wrong options (179 of 354) fall inside it. The model seems to read the whole stoppage as "free kick", not the foul itself, and can't place the kick within it.
+
+**Follow-up: prefer the later option for free kicks.** If the model can't place the kick inside the stoppage and leans early, taking the latest of the strong options should help.
+- **Rule, fixed before scoring:** for free-kick questions only, every option with p >= α × the top p is a candidate, and the latest one wins. α runs from 0.9 to 0.1; the best dev accuracy picks it, ties going to the larger α. Gate on test: the rule beats argmax with an exact McNemar p < 0.05.
+- **Dev (in-sample, 118 free kicks):** α = 0.3 gives 56 against argmax's 41 (+20 / -5); 0.5 to 0.3 form a plateau (55, 54, 56). The gain is uneven: 12 of the 15 come from two games (Liverpool-West Ham +7, Southampton-Man Utd +5), and the other three gain one each.
+- **Test (24 free-kick `recall_event_time` questions, rescored as the runner; the argmax matches `video_v4_side`'s logged pick on all 24):** α = 0.3 gives 17 against 12, +5 / -0, **p 0.0625. The gate fails narrowly.** Other α values were looked at only after the gate was scored, and they don't count.
+- **A confound:** the test layouts place the answer at the latest of the four options in 35% of dev questions and 7 of 24 test questions, so part of the gain may be the generator's layout, not the stoppage. "Always the latest" alone scores 41/118 on dev, the same as argmax.
+- **What it would be worth:** +5 on `recall_event_time` (134 to 139 of 200), about +0.4 points on the six-subcategory mean.
+- **More fresh data would need a download:** every other game with local video is a test or challenge match.
+- **Decision:** kept out of the runner, since it missed the pre-set gate. Revisit only with fresh dev games.
