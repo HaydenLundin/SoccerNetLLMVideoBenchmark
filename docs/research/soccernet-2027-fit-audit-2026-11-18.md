@@ -1175,3 +1175,22 @@ From scratch scripts; no repo code changed.
 - **The runner reproduces the scratch check:** all 377 rotated answers match it, and the 239 time and causal answers match `video_v4_side`. Fingerprint `f41ea2635a4f189d`.
 - **Challenge run (`challenge_v6_rot`, kept local, 3625 s):** `validate_submission` reports no problems. Against `challenge_v4_side_r2_count` it changes 147 of 1158 answers, all in the rotated subcategories (event_player 57, recall_event_player 67, event_team 23); counting, recall_event_time and causal are identical. The picks even out there too: recall_event_player A 41, B 67, C 48, D 59, and event_team A 53, B 39.
 - **Upload `challenge_v6_rot/submission.json`.** Its score against `challenge_v4_side_r2_count`'s is the rotations' effect alone.
+
+### The side query's lean: swapping its letters doesn't help (2026-12-10)
+
+From scratch scripts; no repo code changed.
+
+**The lean.** In `video_v5_rot`, the side query's confident "left" calls (letter A) put the right team in 71 of 71 questions, but its confident "right" calls (letter B) are wrong in 11 of 120. A letter bias like the one `--option-rotations` cancels would look like this.
+
+**The check, fixed before the run:** each of the 204 test side windows (296 questions) is asked with the runner's prompt (A = left) and with the letters swapped (A = right). p(left) is the mean of the two; the 0.8 threshold and the team restriction are unchanged. Answers are recomputed offline from the saved rotation-mean probabilities. Gate: beats `video_v5_rot` on the 296 questions, exact McNemar p < 0.05.
+
+| Side calls (296 questions) | Left | Right | Unsure |
+|---|---|---|---|
+| Runner's prompt (A = left) | 72 | 120 | 104 |
+| Swapped prompt alone (A = right) | 2 | 96 | 198 |
+| Mean of the two | 40 | 108 | 148 |
+
+- **The gate fails:** 209 right with the mean against 209 for `video_v5_rot` (+5 / -5). By subcategory: event_team 87 to 84, event_player 63 to 63, recall_event_player 59 to 62.
+- **The lean is toward the word "right", not the letter B.** With the letters swapped the model still answers "right" and almost never "left", so averaging mostly turns confident calls into unsure ones.
+- **Rerunning the side windows alone changes the scores a little** (median 0.007, largest 0.062; 9 of 296 decisions change; 208 right with them). The frames come from a fresh decode of the window rather than after the question's own decode, which may explain it; not traced.
+- **Not adopted.**
