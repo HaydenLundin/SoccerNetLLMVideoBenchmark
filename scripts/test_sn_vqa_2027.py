@@ -31,6 +31,8 @@ from processing.sn_vqa_2027 import (
     CHALLENGE_EXCLUDED_NAME_RE,
     question_window,
     annotate_option,
+    rotated_options,
+    mean_over_rotations,
 )
 
 
@@ -363,6 +365,25 @@ def test_annotate_option_from_roster():
     print("  [PASS] rostered players annotated; teams, unknown names and missing rosters unchanged")
 
 
+def test_option_rotations_average_by_option():
+    print("[TEST 13] rotated_options and mean_over_rotations map each rotation's scores back to option ids")
+    ids = ["o1", "o2", "o3", "o4"]
+    assert rotated_options(ids, 0) == ids
+    assert rotated_options(ids, 1) == ["o2", "o3", "o4", "o1"]
+    assert rotated_options(ids, 3) == ["o4", "o1", "o2", "o3"]
+    # A model that always gives 0.7 to the first letter, whatever it says: every option averages the same.
+    flat = mean_over_rotations(ids, [[0.7, 0.1, 0.1, 0.1]] * 4)
+    assert all(abs(p - 0.25) < 1e-9 for p in flat.values()), flat
+    # o3 scores 0.6 wherever it is shown and the rest share 0.4: o3 wins, and the means sum to 1.
+    per = [[0.6 if o == "o3" else 0.4 / 3 for o in rotated_options(ids, r)] for r in range(4)]
+    mean = mean_over_rotations(ids, per)
+    assert max(mean, key=mean.get) == "o3" and abs(sum(mean.values()) - 1) < 1e-9, mean
+    # Two options, two rotations (event_team).
+    two = mean_over_rotations(["o1", "o2"], [[0.9, 0.1], [0.5, 0.5]])  # rotation 1 shows o2 first
+    assert abs(two["o1"] - 0.7) < 1e-9 and abs(two["o2"] - 0.3) < 1e-9, two
+    print("  [PASS] rotations are left shifts; a pure letter preference averages out; scores follow the option")
+
+
 def run_all_tests(official_dir=None):
     test_causal_window_excludes_future_frames()
     test_causal_window_subsample_keeps_latest_frame()
@@ -376,6 +397,7 @@ def run_all_tests(official_dir=None):
     test_sn_vqa_code_never_imports_excluded_artifacts()
     test_question_window_picks_causal_spans()
     test_annotate_option_from_roster()
+    test_option_rotations_average_by_option()
     if official_dir is not None:
         check_official(official_dir)
     print("\n" + "=" * 60)

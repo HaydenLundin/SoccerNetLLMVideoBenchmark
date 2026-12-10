@@ -1133,3 +1133,45 @@ The causal check (2026-12-04) found that a close look at the real shot helps, bu
 - **Gate 1 fails:** on the held-out games, latest 0.7 finds 30 of 48 against 29 for the highest (+1 / -0). The GPU step didn't run.
 - At + 3 s the latest rule does better (66 against 58 of all 107, +8 / -0), but that lag wasn't the primary one, and those numbers include the tune games. At + 3 s the shot's own window is among the last few, so "latest" favours it almost by construction.
 - **The limit is the signal, not the rule:** p(shot) is weak (median peak 0.03–0.05), and at + 14 s, 23 of 107 shots are found by none of the rules tried (α down to 0.2). Causal questions stay on the runner's current view.
+
+### Option-order bias: averaging over rotations of the options (2026-12-08)
+
+From scratch scripts; no repo code changed.
+
+**The bias.** On test, the gold answers are spread evenly over the letters (event_player 33/33/32/32, recall_event_player 33/32/32/32, causal 10/10/10/9). `video_v4_side`'s picks aren't: recall_event_player picks A in 61 of 129 questions and D in 9, and event_team picks B in 74 of 118. When it does pick D on recall_event_player it is right 8 of 9 times, against 29 of 61 for A. This is the known option-position bias of LLMs on multiple-choice questions.
+
+**The fix, fixed before the run.** It has no parameter, so test serves as the evaluation set.
+- **Per question:** the runner's frames and prompt (`question_window`, 8 frames at 448 px, `build_messages` with the pre-match file), asked once per cyclic rotation of the option list. Rotation 0 is the runner's order.
+- **Score:** each option's softmax probability over the question's letters, averaged over the rotations (4 for player and causal questions, 2 for event_team). The side restriction `video_v4_side` logged is applied after averaging.
+- **Gate:** the rotation mean beats rotation 0 on event_player plus recall_event_player (259), exact two-sided McNemar p < 0.05. Causal and event_team are reported, not gated.
+
+**Result** (test, 416 questions, about 20 min):
+
+| | n | Rotation 0 (= `video_v4_side`) | Rotation mean | Gained / lost | McNemar p |
+|---|---|---|---|---|---|
+| **Players (gate)** | 259 | 147 | **170** | 41 / 18 | **0.004** |
+| event_player | 130 | 70 (53.8%) | 82 (63.1%) | 21 / 9 | 0.043 |
+| recall_event_player | 129 | 77 (59.7%) | 88 (68.2%) | 20 / 9 | 0.061 |
+| event_team (not gated) | 118 | 97 (82.2%) | 105 (89.0%) | 12 / 4 | 0.077 |
+| causal reasoning (not gated) | 39 | 10 | 11 | 4 / 3 | 1 |
+
+- **The gate passes.** Rotation 0 reproduces all 416 of `video_v4_side`'s picks.
+- **The picks even out:** player questions go from A 97, B 67, C 68, D 27 to 69, 60, 71, 59; event_team from A 44, B 74 to 60, 58.
+- **Worth about +3.0 points of the test score from the two player subcategories,** and +4.1 with event_team. Causal doesn't move.
+- **Cost:** 4 forward passes per player question instead of 1 (about 1.2 s each), 2 per event_team question. On the challenge that is about 373 × 4 + 92 × 2 passes, roughly 35 minutes more.
+- **Caveat:** the bias was spotted on test before the method was chosen, but the method has nothing to tune and the gate was set before scoring. The challenge's gold spread is unknown; a balanced spread like test's is likely but not checked.
+
+**In the runner: `--option-rotations`** (event_player, recall_event_player and event_team). Helpers `rotated_options` and `mean_over_rotations` in `processing/sn_vqa_2027.py`, test 13 in `scripts/test_sn_vqa_2027.py`. Rotation 0 is the runner's existing pass; the other rotations reuse its frames, and the side restriction applies after averaging.
+
+| Test | `video_v4_side` + `--count-prior` | `video_v5_rot` (`--recall-detector --side-team --count-prior --option-rotations`) |
+|---|---|---|
+| **Score (mean of six)** | 54.61 | **58.70** |
+| event_player | 53.85 | 63.08 |
+| recall_event_player | 59.69 | 68.22 |
+| event_team | 82.20 | 88.98 |
+| counting, recall_event_time, causal | 39.29, 67.00, 25.64 | identical answers |
+| Time | | 2882 s |
+
+- **The runner reproduces the scratch check:** all 377 rotated answers match it, and the 239 time and causal answers match `video_v4_side`. Fingerprint `f41ea2635a4f189d`.
+- **Challenge run (`challenge_v6_rot`, kept local, 3625 s):** `validate_submission` reports no problems. Against `challenge_v4_side_r2_count` it changes 147 of 1158 answers, all in the rotated subcategories (event_player 57, recall_event_player 67, event_team 23); counting, recall_event_time and causal are identical. The picks even out there too: recall_event_player A 41, B 67, C 48, D 59, and event_team A 53, B 39.
+- **Upload `challenge_v6_rot/submission.json`.** Its score against `challenge_v4_side_r2_count`'s is the rotations' effect alone.

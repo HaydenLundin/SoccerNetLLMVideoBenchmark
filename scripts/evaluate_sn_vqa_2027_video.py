@@ -36,6 +36,12 @@ from base rates (team events per minute, the question's time span, and for a
 player a share by roster position), and the option with the highest Poisson
 probability wins. processing/event_ledger.py; research note section 12.
 
+With --option-rotations, player and team questions (event_player,
+recall_event_player, event_team) are asked once per cyclic rotation of their
+options, and each option's letter probability is averaged over the rotations
+before the side restriction and the argmax. The model prefers early answer
+letters; averaging cancels that. Research note section 12, option-order bias.
+
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
         --videos <SN-VQA-2027 dataset root> --prematch <MatchLive-baseline>/data/prematch/test.json
@@ -58,6 +64,7 @@ except Exception:
 from processing.sn_vqa_2027 import (
     iter_questions, build_submission, validate_submission, check_challenge_safe_model,
     causal_frame_window, question_window, annotate_option, option_time, question_time_sec, option_team,
+    rotated_options, mean_over_rotations,
 )
 from processing.sn_vqa_2027_events import CLASS_SETS, LETTERS as CLASS_LETTERS, window_messages, recall_event_kind, option_window
 from processing.sn_vqa_2027_events import side_event_kind, side_window, side_messages, attacking_team
@@ -65,6 +72,7 @@ from processing.event_ledger import parse_counting_question, count_prior_lambda,
 from scripts.evaluate_sn_vqa_2027_text_only import LETTERS, format_clock, score_by_subcategory
 
 DECODE_STEP_SEC = 0.2  # keep at most 5 decoded frames per second before subsampling
+ROTATED = ("event_player", "recall_event_player", "event_team")  # subcategories --option-rotations covers
 
 
 class HalfVideos:
@@ -159,6 +167,8 @@ def main():
                         help="Use the side only when p(left) or p(right) is at least this")
     parser.add_argument("--count-prior", action="store_true",
                         help="Answer counting questions from base rates, without the model")
+    parser.add_argument("--option-rotations", action="store_true",
+                        help="Average player and team answers over every cyclic order of the options")
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
@@ -285,6 +295,7 @@ def main():
         q = rec["question"]
         prematch = prematch_all.get(rec["match_key"])
         kind = times = allowed = side = lam = None
+        rotations = 1
         if args.recall_detector and q["metadata"]["subcategory"] == "recall_event_time":
             kind, times = recall_event_kind(q["question"]), [option_time(o["text"]) for o in q["options"]]
         count_query = parse_counting_question(q["question"]) if q["metadata"]["subcategory"] == "counting" else None
@@ -309,6 +320,23 @@ def main():
             window, n_frames = [half_shown, round(start, 1), round(end, 1)], len(frames)
             n_tokens = int(inputs["input_ids"].shape[1])
             del inputs, logits
+            rotations = len(q["options"]) if args.option_rotations and q["metadata"]["subcategory"] in ROTATED else 1
+            if rotations > 1:
+                per_rotation = [torch.softmax(option_logits, 0).tolist()]
+                for r in range(1, rotations):
+                    shown = {**rec, "question": {**q, "options": rotated_options(q["options"], r)}}
+                    torch.cuda.empty_cache()
+                    inputs = processor.apply_chat_template(
+                        build_messages(shown, frames, half_shown, prematch),
+                        add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt",
+                        enable_thinking=False,
+                    ).to("cuda:0")
+                    with torch.inference_mode():
+                        logits = model(**inputs, logits_to_keep=1).logits[0, -1]
+                    per_rotation.append(torch.softmax(logits[letter_ids[: len(q["options"])]].float(), 0).tolist())
+                    del inputs, logits
+                mean = mean_over_rotations([o["id"] for o in q["options"]], per_rotation)
+                option_logits = torch.tensor([mean[o["id"]] for o in q["options"]], device=option_logits.device)
             allowed, side = side_restriction(rec, prematch, half_shown, start, end)
             if allowed:
                 keep = torch.tensor([o["id"] in allowed for o in q["options"]], device=option_logits.device)
@@ -327,6 +355,8 @@ def main():
             rows[-1]["lambda"] = round(lam, 4)
         if side:
             rows[-1]["side"] = side
+        if rotations > 1:
+            rows[-1]["option_rotations"] = rotations
         if i % 25 == 0 or i == len(records):
             acc = sum(r["correct"] for r in rows) / len(rows)
             print(f"  [{i}/{len(records)}] running accuracy {acc:.3f} | {time.perf_counter() - t_run:.0f}s")
@@ -346,7 +376,7 @@ def main():
         "recall_detector": args.recall_detector, "recall_window": args.recall_window, "recall_frames": args.recall_frames,
         "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
         "side_width": args.side_width, "side_confidence": args.side_confidence, "count_prior": args.count_prior,
-        "subcategories": args.subcategories, "limit": args.limit,
+        "option_rotations": args.option_rotations, "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),
         "max_prompt_tokens": max(r["prompt_tokens"] for r in rows),

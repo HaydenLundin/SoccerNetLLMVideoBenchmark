@@ -236,6 +236,25 @@ def option_team(text: str, prematch: Optional[Dict[str, Any]]) -> Optional[str]:
     return None
 
 
+def rotated_options(options: Sequence[Frame], r: int) -> List[Frame]:
+    """The option list rotated left by `r`: rotation 1 of [A, B, C, D] is [B, C, D, A]."""
+    return list(options[r:]) + list(options[:r])
+
+
+def mean_over_rotations(option_ids: Sequence[str], per_rotation: Sequence[Sequence[float]]) -> Dict[str, float]:
+    """
+    Mean probability of each option over the rotations it was asked in. `per_rotation[r]` holds the
+    probabilities in the order rotation r showed the options (`rotated_options(option_ids, r)`).
+    Averaging over every rotation cancels the model's preference for early answer letters.
+    Research note section 12, option-order bias.
+    """
+    totals = {o: 0.0 for o in option_ids}
+    for r, probs in enumerate(per_rotation):
+        for o, p in zip(rotated_options(option_ids, r), probs):
+            totals[o] += p
+    return {o: s / len(per_rotation) for o, s in totals.items()}
+
+
 def build_submission(
     reference: Dict[str, Any],
     predictions: Dict[QuestionKey, Optional[str]],
