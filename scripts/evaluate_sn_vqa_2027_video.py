@@ -49,6 +49,12 @@ and the option nearest the moment the score rises, less 5 s, wins. Where no
 score graphic or no rise is read, the question falls back to the other paths.
 Research note, "Scorebug answers for goal-time questions".
 
+With --causal-close, causal reasoning questions look at the last 20 s before the
+question time, as 12 frames at 672 px, instead of 8 frames over the last 60 s:
+the play they ask about usually ends 6-15 s before the question, and the wider
+view tends to step over it. Questions that name a time keep that time's span.
+Research note, "A fixed close view for causal questions".
+
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
         --videos <SN-VQA-2027 dataset root> --prematch <MatchLive-baseline>/data/prematch/test.json
@@ -179,6 +185,11 @@ def main():
                         help="Average player and team answers over every cyclic order of the options")
     parser.add_argument("--scorebug-goals", action="store_true",
                         help="Answer goal-time questions from when the broadcast's score graphic changes")
+    parser.add_argument("--causal-close", action="store_true",
+                        help="Show causal reasoning questions a short, denser, sharper view of the last seconds")
+    parser.add_argument("--causal-sec", type=float, default=20.0, help="Seconds of video for causal questions")
+    parser.add_argument("--causal-frames", type=int, default=12)
+    parser.add_argument("--causal-width", type=int, default=672)
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
@@ -354,8 +365,12 @@ def main():
             pred, window, n_frames, n_tokens = answer_by_option_windows(rec, kind, times)
         else:
             kind = None
-            half_shown, start, end = question_window(rec, args.recent_sec, args.context_sec)
-            frames = videos.frames(rec["match_key"], half_shown, start, end, args.frames, args.frame_width)
+            if args.causal_close and q["metadata"]["subcategory"] == "causal reasoning":
+                context_sec, n_view, width = args.causal_sec, args.causal_frames, args.causal_width
+            else:
+                context_sec, n_view, width = args.context_sec, args.frames, args.frame_width
+            half_shown, start, end = question_window(rec, args.recent_sec, context_sec)
+            frames = videos.frames(rec["match_key"], half_shown, start, end, n_view, width)
             torch.cuda.empty_cache()
             inputs = processor.apply_chat_template(
                 build_messages(rec, frames, half_shown, prematch),
@@ -428,6 +443,8 @@ def main():
         "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
         "side_width": args.side_width, "side_confidence": args.side_confidence, "count_prior": args.count_prior,
         "option_rotations": args.option_rotations, "scorebug_goals": args.scorebug_goals,
+        "causal_close": args.causal_close, "causal_sec": args.causal_sec,
+        "causal_frames": args.causal_frames, "causal_width": args.causal_width,
         "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),
