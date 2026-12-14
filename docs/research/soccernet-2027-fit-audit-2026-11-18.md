@@ -1194,3 +1194,107 @@ From scratch scripts; no repo code changed.
 - **The lean is toward the word "right", not the letter B.** With the letters swapped the model still answers "right" and almost never "left", so averaging mostly turns confident calls into unsure ones.
 - **Rerunning the side windows alone changes the scores a little** (median 0.007, largest 0.062; 9 of 296 decisions change; 208 right with them). The frames come from a fresh decode of the window rather than after the question's own decode, which may explain it; not traced.
 - **Not adopted.**
+
+### Rotations for causal questions: no (2026-12-10)
+
+From scratch scripts; no repo code changed.
+
+**Two checks first:**
+- **The side restriction still helps on top of rotations.** On the test questions it restricts, rotation-mean answers with it against without it: event_team 59 against 49 of 63 (+13 / -3, p 0.021), event_player 36 against 29 of 55 (p 0.065), recall_event_player 40 against 34 of 63 (p 0.18). It stays.
+- **Causal answers lean on the last letter.** On the challenge, 28 of 50 causal picks are option 3. On the dev shot-outcome set (challenge-style questions, three options shuffled per shot), the runner's view picks the last letter in 71 of 107 shots at + 14 s, while the gold answers sit at 36 / 30 / 41.
+
+**The check, fixed before the run:** the 107 dev shots, each with its saved option order (rotation 0) and the other two cyclic rotations. The runner's causal view (the last 60 s, 8 frames, 448 px), the cache cleared before every forward. Gate: the rotation mean beats rotation 0 at + 14 s, exact McNemar p < 0.05.
+
+| | Rotation 0 | Rotation mean | Gained / lost | p |
+|---|---|---|---|---|
+| + 14 s (gate) | 47 | 59 | 22 / 10 | 0.0501 |
+| + 3 s | 46 | 49 | 17 / 14 | 0.72 |
+
+- **The gate fails narrowly.** Rotation 0 matches the 2026-12-04 run's picks on all 107 shots.
+- **The gain is mostly a lean toward "missed".** Without the letter lean, the rotation mean answers "missed" for 93 of 107 shots at + 14 s and 104 at + 3 s. "Always missed" alone scores 48. Saves drop from 9 of 43 to 1.
+- **Not adopted.** On these three-outcome questions the 4B's causal view carries little outcome signal, as the 2026-12-04 check found; its picks were the letter lean, and without it they are a word lean.
+
+### Broadcast graphics: the scorebug is exact, substitution banners are late (2026-12-11)
+
+From scratch scripts; no repo code changed. Broadcast graphics shown before the question time are part of the video, so reading them is allowed.
+
+**What was tried.** The 4B read two broadcast graphics, with the cache cleared before every forward:
+- **Goals: the scorebug.** It read the top-left scorebug every 2 s from 20 s before to 90 s after each goal. The crop was the left 40 % and top 12 % of a 1280 px frame, upscaled 2x, and read greedily.
+- **Substitutions: the banner.** It scanned 1 fps frames from 20 s before to 100 s after each substitution, asking "is there a substitution graphic?". Up to 4 hit frames were then read at 1280 px.
+
+The events were 5 goals and 11 substitutions from the SN-VQA test answers, plus 16 goals and 30 substitutions from the SoccerNet-v2 labels of the five dev games. Answers and labels only placed the scans.
+
+**Scorebug.**
+- **The reads are exact.** On test, 279 of 280 reads parse as team codes, score and clock. Every one keeps the clock within 1.5 s of the half's offset, and the score steps once. The Tottenham-Liverpool 2016-17 broadcast has no top-left scorebug, so all 112 of its reads say NONE.
+- **The score changes 4-6 s after the goal.** In 18 of the 19 readable goals, the score total rose between 3.7 s and 6.2 s after the goal time. For the 19th, the score had already risen when its scan started.
+- **The clock is steady.** Within each half, the clock minus video time is constant within 0.2 s on most halves.
+- **The options can be told apart.** The challenge's goal-time questions put their options as close as 5 s apart, all in one half. A rise placed to about +-1.3 s still separates them.
+- **Team goal counts can be read directly.** The score at the question time, or its change over a window, answers four challenge counting questions: "how many goals has <team> scored".
+
+**Substitution banners.**
+- **The names are read well.** On test, 9 of the 11 substitutions had their own banner found, and each was read with both names and numbers right. The other two were part of a triple substitution, and the scan only found its first banner. On dev, the uppercase captions sometimes mangled accents or missed one name.
+- **The timing scatters.** Measured from the substitution time, the banner first appears between -3 s and +38 s on test (median +12 s). On dev it appears between -20 s and +62 s (median -1 s). A triple substitution shows one banner for all three.
+- **That spread is too wide for the time questions.** Substitution time options sit about 10 s apart, so a banner can't pick among them. It could still name who came on or off.
+
+**Worth a gated test: answering goal-time questions from the scorebug.**
+- **The ceiling is small:** about +0.5 challenge points. Test gets 12 of 16 goal-time questions right now, and the challenge has 49 of them, plus the four team-count questions.
+- **The answer would be close to certain** wherever a top-left scorebug exists.
+- **Causal goal questions gain nothing from it.** Their text already gives the match clock.
+
+### Scorebug answers for goal-time questions: pass (2026-12-12)
+
+From a scratch script; no repo code changed. The gate was fixed before the run.
+
+**The question set.** 48 questions:
+- **Test:** the 16 goal-time questions ("when did X score a goal?").
+- **Dev:** 32 questions, 2 for each of the 16 SoccerNet-v2 goals in the five dev games. They copy the challenge layout:
+  - Gap patterns are drawn from the challenge's goal-time questions, most often three options 5 s apart and one about 16 s away.
+  - The correct option sits at a random position.
+  - The question time comes a challenge-drawn lag after the last option.
+
+**What was compared.**
+- **Runner:** the current `--recall-detector` answer, reimplemented. It reproduces `video_v5_rot`'s 16 test answers exactly.
+- **Hybrid:** the scorebug answer where one exists, otherwise the runner answer.
+
+**How the scorebug answer works.**
+1. Read the scorebug every 1 s from 4 s before the first option to 12 s after the last, stopping at the question time.
+2. Take the rise as the first read whose score total beats the early total and is confirmed by the next read.
+3. Estimate the goal time as the rise minus 5.0 s, a constant from the 2026-12-11 check.
+4. Answer the nearest option.
+
+**Gate:** the hybrid beats the runner on the pooled 48 with exact McNemar p < 0.05.
+
+| Set | n | Runner | Hybrid | Gained/lost | p | Scorebug answered (all right) |
+|---|---|---|---|---|---|---|
+| Test | 16 | 12 | 16 | +4/-0 | 0.125 | 16 |
+| Dev | 32 | 23 | 28 | +5/-0 | 0.0625 | 26 |
+| Pooled | 48 | 35 | 44 | +9/-0 | 0.0039 | 42 |
+
+**Pass. Every one of the 42 scorebug answers was right, and it never turned a right runner answer wrong.**
+- **The six fallbacks:**
+  - Four are the Tottenham-Liverpool goals, which have no scorebug.
+  - Two are a Southampton-Manchester United goal whose score had already changed before the scan started; the label is probably late.
+- **The rise lands 1.9-6.4 s after the goal.** On dev it is 2.8-6.4 s, so the 5.0 s constant leaves an error of -2.2 to +1.4 s. Two test questions rose 1.9 s after their option time, an error of -3.1 s. With options 5 s apart that error could pick the earlier option; their real options were 11 s apart. A 4.5 s constant would centre the errors, but it was not tuned after the run.
+- **Expected challenge gain: about +0.3 points.** That assumes the dev difference holds on the challenge's 49 goal-time questions, out of 493 recall_event_time questions. It applies wherever a top-left scorebug exists; the challenge games are 2015-16 broadcasts and showed one in the frames sampled.
+- **Caveats:**
+  - Questions about the same goal are correlated: 48 questions cover 21 goals.
+  - The 5.0 s constant came from the same goals.
+- **Added to the runner (2026-12-14) as `--scorebug-goals`.**
+  - The helpers are `is_goal_time_question`, `scorebug_span` and `scorebug_answer` in `processing/sn_vqa_2027_events.py`, with unit tests.
+  - Where no score graphic or rise is read, the question falls back to the other paths.
+  - **The check run:** the full test recall_event_time set, with the `video_v5_rot` flags plus `--scorebug-goals`.
+    - The 184 other questions' answers are identical to `video_v5_rot`.
+    - The 16 goal-time questions take the scorebug answer, matching the gate run.
+    - recall_event_time goes from 134 to 138 of 200, 67.0 % to 69.0 %, which is +0.33 on the test mean.
+    - The fingerprint is unchanged, and the run took 1405 s.
+  - Every challenge goal-time question uses the "score a goal" phrasing the flag matches: 49 of 49.
+- **Challenge submission (2026-12-14): `challenge_v7_scorebug`.**
+  - It uses the `challenge_v6_rot` flags plus `--scorebug-goals`.
+  - All 49 goal-time questions were answered from the scorebug, with no fallbacks. The answers come from all ten challenge halves.
+  - 13 of the 49 answers differ from `challenge_v6_rot`.
+  - The other 1109 answers are identical to `challenge_v6_rot`.
+  - The fingerprint is unchanged, and the submission keys match.
+  - The run took 5449 s, against 3625 s for `challenge_v6_rot`.
+  - The run folder stays out of git, like the other challenge folders.
+  - The challenge score is unknown until the user uploads `submission.json` to CodaBench.
+- **Possible follow-up:** reading the score for the four team goal-count questions.
