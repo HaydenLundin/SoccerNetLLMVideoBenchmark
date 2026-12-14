@@ -1298,3 +1298,47 @@ From a scratch script; no repo code changed. The gate was fixed before the run.
   - The run folder stays out of git, like the other challenge folders.
   - The challenge score is unknown until the user uploads `submission.json` to CodaBench.
 - **Possible follow-up:** reading the score for the four team goal-count questions.
+
+### A fixed close view for causal questions: pass (2026-12-14)
+
+From scratch scripts and a runner run with existing options; no repo code changed.
+
+**Why.** Causal reasoning was still at chance (`video_v5_rot`: 10 of 39 on test). Earlier checks tried to find the shot first, and the detector was the weak link (2026-12-04, 2026-12-07). But the play sits at a predictable distance before the question:
+- **Challenge goal questions:** 17 of the 50 causal questions ask how a goal was scored. For 16 of them, a `challenge_v7_scorebug` rise puts the goal 6–15 s before the question time. No labels were used.
+- **Challenge shots:** the SoccerNet-v2 timing in the 2026-12-04 table gives a median of 14–15 s (2 s for shots off target).
+- **Test:** the causal questions name their event's clock about 13–15 s before the question time.
+
+The runner's causal view spreads 8 frames over the last 60 s, one every 7.5 s, so the play usually falls between frames.
+
+**Fixed before the run:**
+- **View:** [t − 20, t], 12 frames, 672 px. The options stay in their saved order.
+- **Dev:** the 107 shots of the shot-outcome set, against rotation 0 of the runner's view saved in the 2026-12-10 run. The gate is lag + 14 s with exact McNemar p < 0.05; + 3 s is reported.
+- **Test:** the 39 causal questions, run through the runner with the `video_v5_rot` flags plus `--subcategories "causal reasoning" --frames 12 --frame-width 672 --context-sec 20`. Questions that name a time keep their own span, as the runner already does. Reported only, as 39 questions are too few for a gate.
+
+**Result:**
+
+| Dev, 107 shots | Runner's view | Last 20 s | Gained / lost | p |
+|---|---|---|---|---|
+| + 14 s (gate) | 47 | **63** | 16 / 0 | 3.1e-5 |
+| + 3 s | 46 | 54 | 12 / 4 | 0.077 |
+
+- **The gate passes.** At + 14 s, goals go from 9 to 15 of 16, saves from 9 to 15 of 43, and misses from 29 to 33 of 48.
+- **It beats the view centred on the real shot** (60 of 107 on 2026-12-04), and it needs no detector.
+- **The last-letter lean shrinks.** Option 3 is picked 59 times instead of 71.
+- **At + 3 s the gain is smaller.** Part of the 20 s then comes before the build-up.
+- **Test:** 12 of 39 against 10 (+3 / −1, p 0.63). Causal reasoning goes from 25.6 % to 30.8 %, about +0.9 on the test mean, but that isn't significant. 24 of the 39 test questions got a 20 s view; the rest kept their named-time spans of 25–80 s. The run took 200 s, with the usual fingerprint.
+
+**What it means for the challenge.**
+- The dev questions have three coarse outcomes. The challenge asks finer ones, like how a goal was finished, and nothing offline has labels for them.
+- If a third of the dev gain carried over, causal reasoning would gain about 5 points, which is +0.8 on the challenge mean.
+- **Added to the runner (2026-12-14) as `--causal-close`.**
+  - `--causal-sec`, `--causal-frames` and `--causal-width` default to 20 s, 12 frames and 672 px. They apply to causal reasoning questions only. `--frames`, `--frame-width` and `--context-sec` couldn't be used, because they also set the view for other subcategories.
+  - **The check run:** test causal questions with the `video_v5_rot` flags plus `--causal-close`. All 39 answers, windows and frame counts match the gated run, with the usual fingerprint.
+- **Challenge submission (2026-12-14): `challenge_v8_causal`.**
+  - **How it was built:** the challenge's 50 causal questions were run with the `challenge_v7_scorebug` flags plus `--causal-close` (117 s, the usual fingerprint). Their answers replaced the causal ones in the `challenge_v7_scorebug` submission. The other 1108 answers are unchanged, and the result passes `validate_submission`.
+  - **Views:** 49 of the 50 questions got the 20 s view. The one that names "the 15th minute" kept its 80 s span.
+  - **Only 10 of the 50 answers changed.**
+  - **The pull toward option 3 stays.** It is picked 30 times, against 28 in v7. On dev it had shrunk.
+  - So the challenge gain is probably smaller than the dev result suggests: at most 10 questions, which is +3.3 on the mean if every change were right.
+  - The run folder stays out of git, like the other challenge folders.
+  - The challenge score is unknown until the user uploads `submission.json` to CodaBench. Its score against `challenge_v7_scorebug`'s is the flag's effect alone.
