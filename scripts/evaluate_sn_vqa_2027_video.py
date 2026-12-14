@@ -42,6 +42,13 @@ options, and each option's letter probability is averaged over the rotations
 before the side restriction and the argmax. The model prefers early answer
 letters; averaging cancels that. Research note section 12, option-order bias.
 
+With --scorebug-goals, "when did X score a goal?" questions are answered from the
+broadcast's score graphic: the top-left corner is read every second from 4 s
+before the first option to 12 s after the last (never past the question time),
+and the option nearest the moment the score rises, less 5 s, wins. Where no
+score graphic or no rise is read, the question falls back to the other paths.
+Research note, "Scorebug answers for goal-time questions".
+
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
         --videos <SN-VQA-2027 dataset root> --prematch <MatchLive-baseline>/data/prematch/test.json
@@ -68,6 +75,7 @@ from processing.sn_vqa_2027 import (
 )
 from processing.sn_vqa_2027_events import CLASS_SETS, LETTERS as CLASS_LETTERS, window_messages, recall_event_kind, option_window
 from processing.sn_vqa_2027_events import side_event_kind, side_window, side_messages, attacking_team
+from processing.sn_vqa_2027_events import is_goal_time_question, scorebug_span, scorebug_answer, SCOREBUG_PROMPT
 from processing.event_ledger import parse_counting_question, count_prior_lambda, choose_count_option_by_prior
 from scripts.evaluate_sn_vqa_2027_text_only import LETTERS, format_clock, score_by_subcategory
 
@@ -169,6 +177,8 @@ def main():
                         help="Answer counting questions from base rates, without the model")
     parser.add_argument("--option-rotations", action="store_true",
                         help="Average player and team answers over every cyclic order of the options")
+    parser.add_argument("--scorebug-goals", action="store_true",
+                        help="Answer goal-time questions from when the broadcast's score graphic changes")
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
@@ -286,6 +296,40 @@ def main():
         allowed = [o["id"] for o in rec["question"]["options"] if option_team(o["text"], prematch) == log["team"]]
         return (allowed if 0 < len(allowed) < len(rec["question"]["options"]) else None), log
 
+    def read_scorebug(image) -> str:
+        """The 4B's greedy reading of the score graphic in the top-left corner of a 1280 px frame."""
+        w, h = image.size
+        crop = image.crop((0, 0, int(w * 0.4), int(h * 0.12)))
+        crop = crop.resize((crop.width * 2, crop.height * 2))
+        torch.cuda.empty_cache()
+        inputs = processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "text", "text": "A frame from a live soccer broadcast."},
+                                          {"type": "image", "image": crop}, {"type": "text", "text": "\n" + SCOREBUG_PROMPT}]}],
+            add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt", enable_thinking=False,
+        ).to("cuda:0")
+        with torch.inference_mode():
+            out = model.generate(**inputs, max_new_tokens=24, do_sample=False)
+        return processor.tokenizer.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+
+    def answer_by_scorebug(rec):
+        """(prediction or None, log) for a goal-time question; reads are cached by frame, since questions share goals."""
+        q = rec["question"]
+        times = [option_time(o["text"]) for o in q["options"]]
+        span = scorebug_span(times, rec["half"], question_time_sec(q)) if all(times) else None
+        if not span:
+            return None, None
+        half, start, end = span
+        reads = []
+        for t, image in videos.frames(rec["match_key"], half, start, end, int(end - start) + 1, 1280):
+            key = (rec["match_key"], half, round(t, 1))
+            if key not in scorebug_cache:
+                scorebug_cache[key] = read_scorebug(image)
+            reads.append((t, scorebug_cache[key]))
+        pred, rise = scorebug_answer([(o["id"], sec) for o, (_, sec) in zip(q["options"], times)], reads)
+        return pred, {"window": [half, round(start, 1), round(end, 1)], "n_reads": len(reads),
+                      "rise": None if rise is None else round(rise, 1)}
+
+    scorebug_cache: Dict = {}
     side_ids = [processor.tokenizer.encode(l, add_special_tokens=False)[0] for l in "AB"]
     side_cache: Dict = {}
     predictions: Dict = {}
@@ -294,14 +338,18 @@ def main():
     for i, rec in enumerate(records, 1):
         q = rec["question"]
         prematch = prematch_all.get(rec["match_key"])
-        kind = times = allowed = side = lam = None
+        kind = times = allowed = side = lam = scorebug = None
         rotations = 1
+        if args.scorebug_goals and is_goal_time_question(q):
+            scorebug_pred, scorebug = answer_by_scorebug(rec)
         if args.recall_detector and q["metadata"]["subcategory"] == "recall_event_time":
             kind, times = recall_event_kind(q["question"]), [option_time(o["text"]) for o in q["options"]]
         count_query = parse_counting_question(q["question"]) if q["metadata"]["subcategory"] == "counting" else None
         if args.count_prior and count_query:
             lam = count_prior_lambda(count_query, rec["half"], question_time_sec(q), prematch)
             pred, window, n_frames, n_tokens = choose_count_option_by_prior(q["options"], lam), None, 0, 0
+        elif scorebug and scorebug_pred:
+            kind, pred, window, n_frames, n_tokens = None, scorebug_pred, scorebug["window"], scorebug["n_reads"], 0
         elif kind and all(times):
             pred, window, n_frames, n_tokens = answer_by_option_windows(rec, kind, times)
         else:
@@ -348,13 +396,16 @@ def main():
             "subcategory": q["metadata"]["subcategory"], "prediction": pred,
             "correct": pred == q.get("correct_option_id"),
             "window": window, "n_frames": n_frames, "prompt_tokens": n_tokens,
-            "answered_by": ("count prior" if lam is not None else f"option windows, p({kind})" if kind
+            "answered_by": ("count prior" if lam is not None else "scorebug" if scorebug and scorebug_pred
+                            else f"option windows, p({kind})" if kind
                             else "question, side team" if allowed else "question"),
         })
         if lam is not None:
             rows[-1]["lambda"] = round(lam, 4)
         if side:
             rows[-1]["side"] = side
+        if scorebug:
+            rows[-1]["scorebug"] = scorebug
         if rotations > 1:
             rows[-1]["option_rotations"] = rotations
         if i % 25 == 0 or i == len(records):
@@ -376,7 +427,8 @@ def main():
         "recall_detector": args.recall_detector, "recall_window": args.recall_window, "recall_frames": args.recall_frames,
         "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
         "side_width": args.side_width, "side_confidence": args.side_confidence, "count_prior": args.count_prior,
-        "option_rotations": args.option_rotations, "subcategories": args.subcategories, "limit": args.limit,
+        "option_rotations": args.option_rotations, "scorebug_goals": args.scorebug_goals,
+        "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
         "sec_per_question": round((time.perf_counter() - t_run) / max(1, len(rows)), 2),
         "max_prompt_tokens": max(r["prompt_tokens"] for r in rows),

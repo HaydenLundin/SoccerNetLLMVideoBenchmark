@@ -9,6 +9,8 @@ the parts that need no model or video:
 - the prompts (`CLASS_SETS`, `window_messages`);
 - `recall_event_kind` and `option_window`, which let the video QA runner answer
   recall_event_time questions by scoring a window centred on each option (section 12);
+- `is_goal_time_question`, `scorebug_span` and `scorebug_answer`, which answer
+  goal-time questions from when the broadcast's score graphic changes;
 - scoring against the test split's own event moments, which is diagnostic only:
   test labels measure the detector, never feed it.
 
@@ -143,6 +145,58 @@ def attacking_team(prematch: Dict, half: int, side: str) -> Optional[str]:
     if None in defends.values() or set(defends.values()) != {"left", "right"}:
         return None
     return next(s for s, goal in defends.items() if goal != side)
+
+
+# --scorebug-goals: a goal's time follows from when the broadcast's score graphic changes, a few seconds later
+# (research note, "Scorebug answers for goal-time questions", 2026-12-12).
+SCOREBUG_DELAY = 5.0  # the score changed 2-6 s after the goal on test and dev
+SCOREBUG_PROMPT = ("This is the top-left corner of the broadcast. Write the score graphic exactly as shown: the two team "
+                   "abbreviations, the score and the match clock, like 'CHE 0-1 MU 60:06'. If there is no score graphic, write NONE.")
+_GOAL_TIME_RE = re.compile(r"\bscore a goal\b", re.I)
+_SCORE_RE = re.compile(r"(\d+)\s*-\s*(\d+)")
+
+
+def is_goal_time_question(question: Dict) -> bool:
+    """A "Looking back, when did X first/last score a goal?" question."""
+    return question["metadata"]["subcategory"] == "recall_event_time" and bool(_GOAL_TIME_RE.search(question["question"]))
+
+
+def scorebug_span(option_times: Sequence[Tuple[int, float]], now_half: int, now_sec: float,
+                  lead: float = 4.0, tail: float = 12.0) -> Optional[Tuple[int, float, float]]:
+    """
+    (half, start, end) to read the scorebug over: from `lead` s before the first option to `tail` s after
+    the last, never past the question time. None if the options span halves or come after the question.
+    """
+    halves = {h for h, _ in option_times}
+    if len(halves) != 1:
+        return None
+    half = halves.pop()
+    secs = [s for _, s in option_times]
+    start, end = max(0.0, min(secs) - lead), max(secs) + tail
+    if half > now_half:
+        return None
+    if half == now_half:
+        end = min(end, now_sec)
+    return (half, start, end) if end > start else None
+
+
+def scorebug_answer(options: Sequence[Tuple[str, float]], reads: Sequence[Tuple[float, str]],
+                    delay: float = SCOREBUG_DELAY, min_reads: int = 5) -> Tuple[Optional[str], Optional[float]]:
+    """
+    (option id, rise time) from scorebug reads [(sec, text)], oldest first; options are (id, sec).
+    The rise is the first read whose score total beats the most common total of the first three parsed
+    reads and whose next parsed read (if any) does too. The answer is the option nearest rise - `delay`.
+    (None, None) with fewer than `min_reads` parsed reads or no rise.
+    """
+    parsed = [(t, int(m.group(1)) + int(m.group(2))) for t, text in reads if (m := _SCORE_RE.search(text))]
+    if len(parsed) < min_reads:
+        return None, None
+    early = [x for _, x in parsed[:3]]
+    base = max(early, key=early.count)
+    for i, (t, x) in enumerate(parsed):
+        if x > base and (i + 1 == len(parsed) or parsed[i + 1][1] > base):
+            return min(options, key=lambda o: abs(o[1] - (t - delay)))[0], t
+    return None, None
 
 
 def windows(frames: Iterable[Tuple[float, object]], window: float, fps: float,

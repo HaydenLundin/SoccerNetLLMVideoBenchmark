@@ -20,6 +20,7 @@ from processing.sn_vqa_2027_events import (
     CLASS_SETS, LETTERS, EVENT_LAG, windows, truth_events, covers, match, merge_above, peaks, auc, worst_case_ranks, f1,
     causal_percentile_rows, window_messages, recall_event_kind, option_window,
     side_event_kind, side_window, side_messages, attacking_team,
+    is_goal_time_question, scorebug_span, scorebug_answer, SCOREBUG_PROMPT,
 )
 from processing.sn_vqa_2027 import option_time, option_team
 
@@ -195,9 +196,40 @@ def test_side_team():
     print("  [PASS] side kinds, windows never pass the question time, team from goal side, options mapped to teams")
 
 
+def test_scorebug_goals():
+    print("\n--- 10. --scorebug-goals: goal-time questions, the scan span and the score rise ---")
+    q = lambda sub, text: {"question": text, "metadata": {"subcategory": sub}}
+    assert is_goal_time_question(q("recall_event_time", "Looking back, when did Diego Costa first score a goal?"))
+    assert is_goal_time_question(q("recall_event_time", "Looking back, when did Chelsea last score a goal?"))
+    assert not is_goal_time_question(q("recall_event_time", "Looking back, when did Willian last take a shot?"))
+    assert not is_goal_time_question(q("recall_event_player", "Who would score a goal next?"))
+    # 4 s before the first option to 12 s after the last, never past the question time
+    assert scorebug_span([(2, 893.0), (2, 904.0), (2, 916.0), (2, 926.0)], 2, 2000.0) == (2, 889.0, 938.0)
+    assert scorebug_span([(2, 893.0), (2, 904.0), (2, 916.0), (2, 926.0)], 2, 931.0) == (2, 889.0, 931.0)
+    assert scorebug_span([(1, 2.0), (1, 10.0)], 2, 30.0) == (1, 0.0, 22.0)   # earlier half: no cap; clipped at 0
+    assert scorebug_span([(1, 2690.0), (2, 5.0)], 2, 900.0) is None           # options in two halves
+    assert scorebug_span([(2, 100.0)], 1, 900.0) is None                       # after the question
+    assert "CHE 0-1 MU 60:06" in SCOREBUG_PROMPT and "NONE" in SCOREBUG_PROMPT
+    opts = [("o1", 893.0), ("o2", 904.0), ("o3", 916.0), ("o4", 926.0)]
+    reads = [(890.0 + i, "CHE 0-0 MU 59:4%d" % i) for i in range(5)] + [(895.0 + i, "CHE 0-0 MU") for i in range(12)]
+    reads += [(907.0 + i, "CHE 0-1 MU 60:0%d" % i) for i in range(8)]
+    assert scorebug_answer(opts, reads) == ("o2", 907.0)                       # rise 907 - 5 = 902: nearest 904
+    assert scorebug_answer(opts, reads, delay=0.0) == ("o2", 907.0)
+    assert scorebug_answer(opts, reads, delay=-10.0) == ("o3", 907.0)
+    misread = reads[:8] + [(898.0, "CHE 0-1 MU")] + reads[9:]                  # one misread is not a rise
+    assert scorebug_answer(opts, misread) == ("o2", 907.0)
+    early_misread = [(890.0, "CHE 1-1 MU")] + reads[1:]                        # base: most common of the first three
+    assert scorebug_answer(opts, early_misread) == ("o2", 907.0)
+    assert scorebug_answer(opts, reads[:17]) == (None, None)                   # no rise
+    assert scorebug_answer(opts, [(t, "NONE") for t, _ in reads]) == (None, None)  # no score graphic
+    assert scorebug_answer(opts, reads[:4]) == (None, None)                    # too few reads
+    assert scorebug_answer(opts, reads[:17] + [(940.0, "CHE 0-1 MU")]) == ("o4", 940.0)  # a last read needs no confirmation
+    print("  [PASS] goal-time questions found, spans capped at the question time, rise found past one misread")
+
+
 def check_official(official_dir: Path):
     """Checks recall_event_time parsing on both official splits, then reproduces section 11 from the committed detector outputs."""
-    print(f"\n--- 10. recall_event_time kinds in test and challenge ---")
+    print(f"\n--- 11. recall_event_time kinds in test and challenge ---")
     for name in ("test_GT.json", "challenge_public.json"):
         osl = json.loads((official_dir / name).read_text(encoding="utf-8"))
         qs = [q for s in osl["data"] for q in s["streaming_vqa"] if q["metadata"]["subcategory"] == "recall_event_time"]
@@ -205,7 +237,7 @@ def check_official(official_dir: Path):
         assert all("injur" in t for t in unparsed), [t for t in unparsed if "injur" not in t][:3]
         assert all(option_time(o["text"]) for q in qs for o in q["options"]), name
         print(f"  [PASS] {name}: {len(qs) - len(unparsed)}/{len(qs)} get a v2 class (the rest are injuries); every option is a clock time")
-    print(f"\n--- 11. Section 11 numbers from logs/sn_vqa_2027/events and {official_dir} ---")
+    print(f"\n--- 12. Section 11 numbers from logs/sn_vqa_2027/events and {official_dir} ---")
     sys.path.insert(0, str(WORKSPACE_ROOT / "scripts"))
     from score_events_sn_vqa_2027 import load_halves, shot_counts, CUTS, PERCENTILES
     gt = json.loads((official_dir / "test_GT.json").read_text(encoding="utf-8"))
@@ -250,6 +282,7 @@ def run_all_tests(official_dir=None):
     test_causal_percentile()
     test_recall_option_windows()
     test_side_team()
+    test_scorebug_goals()
     if official_dir is not None:
         check_official(official_dir)
     print("\n" + "=" * 60)
