@@ -1342,3 +1342,35 @@ The runner's causal view spreads 8 frames over the last 60 s, one every 7.5 s, s
   - So the challenge gain is probably smaller than the dev result suggests: at most 10 questions, which is +3.3 on the mean if every change were right.
   - The run folder stays out of git, like the other challenge folders.
   - The challenge score is unknown until the user uploads `submission.json` to CodaBench. Its score against `challenge_v7_scorebug`'s is the flag's effect alone.
+
+### Booking banners: exact on Sky broadcasts, absent on others (2026-12-14)
+
+From scratch scripts; no repo code changed.
+
+**Where player points are lost** (`video_v5_rot`, test, by event kind):
+- **Offside:** event_player gets 6 of 7 right, but recall_event_player gets 0 of 7 on the same offsides. Mostly the options cause this, not the view. The live questions usually list only one player from the offside team. The recall questions list two or three, and the 4B can't tell same-team players apart (section 11, player attribution). Not pursued.
+- **Cards:** 2 of 5 (event_player) and 3 of 5 (recall_event_player). The challenge has 20 and 22 card questions.
+
+**What was tried.** Each booking was scanned at 1 fps from 10 s before to 120 s after, at 896 px. Each frame was asked "is there a graphic naming a booked or sent-off player?". Up to 4 hit frames were then read at 1280 px. The events were the 5 test bookings (from the recall card questions' named times and answers) and the 26 card labels in the five dev games.
+
+**Result:**
+
+| Broadcast | Bookings | Banner found | Read |
+|---|---|---|---|
+| Test: both games (Sky) | 5 | 5, from +13 to +26 s | 5 of 5 with the right name and number ("21 Lucas" for Lucas Leiva) |
+| Dev: Southampton v Man Utd, Chelsea v Southampton (Sky) | 9 | 9, from 0 to +26 s | 9 of 9 as a name and number with "Booked", including the two labelled "not shown" |
+| Dev: Man Utd v Arsenal, Liverpool v West Ham, Tottenham v Liverpool | 17 | none | 4 weak hits (p 0.50–0.68): 1 substitution banner, 2 NONE, 1 lone surname |
+
+- **On Sky broadcasts the banner is exact and fast:** "<number> <name> | Booked", 0–26 s after the card (median about 17 s).
+- **The other broadcasters show no booking banner** that this prompt finds.
+- **"Now" card questions can't use it.** They come about 2 s after the card.
+- **Recall card questions usually can.** On the challenge, the question comes 20–60 s after the named time in 18 of 22 cases, 170 s and 210 s in two, and in the next half in two.
+- **Worth checking next:** whether the challenge broadcasts show these banners. Scanning the windows between each recall card question's named time and its question time would answer that without labels. If they do, the ceiling is about 22 recall_event_player questions: at most about +0.7 on the mean if the model now gets 60 % of them, which matches test's 3 of 5.
+
+**The challenge check (2026-12-15): too few banners to matter.**
+- **The method:** each recall card question was scanned at 1 fps from 5 s before its named time to the question time, capped at 120 s after. If the named time is in an earlier half, the scan covers 120 s of that half. Hit frames were read as above, and a read answers the question when its name shares a word with exactly one option. Only video before the question time and the question's own text are used.
+- **Test, as a check:** all 5 questions get a banner answer, and all 5 are right. `video_v5_rot` gets 3 of these 5 right.
+- **Challenge:** 9 of the 22 questions get a banner answer. Some banners are in another style ("21. Matic | yellow", "2. IVANOVIC | yellow card"). The prompt finds those less often, and several scans hit frames that read NONE.
+- **Only 2 of those 9 differ from `challenge_v7_scorebug`.** The other 7 match it already.
+- **So the gain is at most 2 recall_event_player questions:** about +0.15 on the mean. Not added to the runner.
+- **If picked up again:** the second banner style also appears on dev (Liverpool v West Ham's substitution banner reads "28. LANZINI | OFF"). The detection prompt could be tuned on the non-Sky dev games without touching the challenge. That would also need the banners' timing, and the ceiling stays small: the 13 uncovered challenge questions.
