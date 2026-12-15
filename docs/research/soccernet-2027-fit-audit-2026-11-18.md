@@ -1374,3 +1374,31 @@ From scratch scripts; no repo code changed.
 - **Only 2 of those 9 differ from `challenge_v7_scorebug`.** The other 7 match it already.
 - **So the gain is at most 2 recall_event_player questions:** about +0.15 on the mean. Not added to the runner.
 - **If picked up again:** the second banner style also appears on dev (Liverpool v West Ham's substitution banner reads "28. LANZINI | OFF"). The detection prompt could be tuned on the non-Sky dev games without touching the challenge. That would also need the banners' timing, and the ceiling stays small: the 13 uncovered challenge questions.
+
+### Quick checks that found nothing to add (2026-12-15)
+
+From the saved predictions and question files only; no GPU runs.
+- **Goal counting from the scorebug.**
+  - The challenge has 11 goal-counting questions: 4 about a team's goals, and 7 about goals a player was involved in.
+  - For the team questions, the scorebug rises already read for `challenge_v7_scorebug` agree with the current count-prior answers wherever they cover the window: West Ham 0 in the last 10 minutes, and Arsenal 1 and Newcastle 2 over the match.
+  - For the player questions, the prior already picks the smallest option. A team-goals cap could only remove larger options, which are already not picked.
+  - At most one question could change.
+- **Substitution times** (137 challenge questions, 22 of 46 right on test). The options sit 5–10 s apart around the true time on both splits. Banners arrive 0–40 s late, so they can't choose between options, and the 2026-12-01 checks already found p(substitution) too weak and too variable in timing.
+- **Qwen3.5-9B on causal questions only:** at 185 s per question (2026-12-03), test plus challenge (89 questions) would take about 4.6 hours. That's without the close view's larger frames.
+
+### Shot-time questions on challenge-shaped layouts, again: no replay effect, and no loss (2026-12-15)
+
+From scratch scripts; no repo code changed. The Dec 7 check suggested the challenge's tighter options might cost shot-time questions about 10 points (65 against 75 of 107 on dev). Test's shot misses lean late (10 later, 2 earlier), so one guess was that replays a few seconds after the shot look like the shot itself.
+
+**Setup.** The Dec 7 dev set was rebuilt the same way, since its scratch files were gone:
+- **Events:** 107 SoccerNet-v2 shots and goals in the five side-dev games.
+- **Layouts:** each shot got a challenge shot-question layout, with the correct option's position drawn at random (seed 0).
+- **Scoring:** as `--recall-detector` does.
+- **Dense curve:** p(shot) on 4 s windows every 2 s, from 10 s before to 30 s after each shot. 49 min.
+
+**Result:**
+- **The runner gets 77 of 107 (72 %).** Dec 7's challenge-shaped draw got 65 and its test-shaped draw 75. So the earlier gap looks like the luck of the layout draw, not a cost of tight options.
+- **There's no replay pattern in the misses.** The 30 wrong picks fall 5–27 s from the shot: 17 later and 13 earlier. 19 of them have the correct option as the second-highest p.
+- **The curve peaks at the shot.** Mean p(shot) is 0.036 at 0 s and 0.039 at +2 s, against 0.006–0.019 elsewhere. A low, broad second hump runs from +12 to +30 s. The dense argmax is within 2 s of the shot for 43 of 107.
+- **No rule helps, even tuned on these same shots.** "The earliest option within 30 s before the top one with p ≥ α × the top" gains at most 1 (α 0.8–0.9, +1 / −0). Lower α loses more than it gains. "The latest strong option" loses at every α.
+- **Shot-time questions stay as they are.** The challenge estimate for them is now about the test-shaped dev rate, not 10 points below it.
