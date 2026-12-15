@@ -1402,3 +1402,42 @@ From scratch scripts; no repo code changed. The Dec 7 check suggested the challe
 - **The curve peaks at the shot.** Mean p(shot) is 0.036 at 0 s and 0.039 at +2 s, against 0.006–0.019 elsewhere. A low, broad second hump runs from +12 to +30 s. The dense argmax is within 2 s of the shot for 43 of 107.
 - **No rule helps, even tuned on these same shots.** "The earliest option within 30 s before the top one with p ≥ α × the top" gains at most 1 (α 0.8–0.9, +1 / −0). Lower α loses more than it gains. "The latest strong option" loses at every α.
 - **Shot-time questions stay as they are.** The challenge estimate for them is now about the test-shaped dev rate, not 10 points below it.
+
+### Recall player questions: a sharper view doesn't help (2026-12-15)
+
+From saved predictions, frame contact sheets and one runner run with existing options; no repo code changed.
+
+**Where the player points go** (`video_v5_rot`, test):
+- **The team is nearly always right.** Recall shot questions get the shooter's team in 38 of 38 but the player in 23 of 38; event_player shots get 33 and 23 of 38. The misses are teammates.
+- **The wrong picks lean to defenders,** as on 2026-12-04: Azpilicueta 3 times, Ivanovic 2, and Terry, Cahill, Smalling and Matip once each, for 15 missed recall shots.
+- **Substitutions:** the options are already all substitutes for "in" questions, and nearly all starters for "out" ones (2026-12-04). On the challenge, `challenge_v8_causal` picks a substitute for 3 of the 30 recall "out" questions. That's worth at most about +0.1, so it isn't pursued.
+
+**Recall questions come late.** The median gap from the named time to the question time is 135 s for test recall shots and 124 s on the challenge; the lower quartile is 39–51 s. So the broadcast's replays and close-ups have aired by question time.
+
+**Contact sheets of three missed recall shots** (every 2 s, from the named time to 30 s after):
+- **Costa, 25:38:** close-ups of the back of his shirt, "DIEGO COSTA 19", from +1 s to +29 s. The runner picked Azpilicueta.
+- **David Luiz, 33:26:** face close-ups from +1 s to +5 s. The runner picked Willian.
+- **Oscar, 15:11:** the next 30 s show a Fabregas corner and Matic celebrating a goal, so the frames after a shot can also point at the wrong player.
+
+The first two close-ups fall inside the runner's view of these questions: the named time ± 10 s, as 8 frames at 448 px. So the view's sharpness looks like the limit, not its span.
+
+**Fixed before the run:**
+- **Run:** test `recall_event_player` (129 questions) with the `video_v5_rot` flags plus `--subcategories recall_event_player --frames 12 --frame-width 672`. The span stays the named time ± 10 s.
+- **The gate:** better than `video_v5_rot` on those 129 questions, with exact McNemar p < 0.05. Shots are reported separately.
+- **If it passes,** the runner needs per-subcategory frame settings, as `--causal-close` has, since `--frames` and `--frame-width` also change other subcategories.
+
+**Result: no significant gain.** 1604 s, the usual fingerprint. All 129 windows match `video_v5_rot`, now with 12 frames each.
+
+| Test `recall_event_player` | n | `video_v5_rot` | 12 frames, 672 px | Gained / lost | p |
+|---|---|---|---|---|---|
+| **All (gate)** | **129** | **88** | **93** | **14 / 9** | **0.41** |
+| Shot | 38 | 23 | 24 | 4 / 3 | 1 |
+| Corner | 28 | 21 | 19 | 2 / 4 | 0.69 |
+| Free kick | 20 | 10 | 14 | 5 / 1 | 0.22 |
+| Offside | 7 | 0 | 2 | 2 / 0 | 0.5 |
+| Substitution, card, goal, injury | 36 | 34 | 34 | 1 / 1 | 1 |
+
+- **The gate fails.** The net +5 is within the noise of 23 changed answers.
+- **Shots, 92 of the challenge's 215 recall player questions, are flat.** Seeing a close-up more sharply doesn't seem to be enough: the 4B also has to know which named player that face or shirt belongs to, and nothing ties the close-up to the shot.
+- **Free kicks and offsides gain, but corners lose.** The challenge has no corner or free-kick player questions, and 7 offsides can't tell a gain from chance.
+- **Not adopted.** The player questions' lead in MatchLive comes from tracking a numbered shirt to the event (2026-12-03), which this runner doesn't have.
