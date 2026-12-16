@@ -1441,3 +1441,52 @@ The first two close-ups fall inside the runner's view of these questions: the na
 - **Shots, 92 of the challenge's 215 recall player questions, are flat.** Seeing a close-up more sharply doesn't seem to be enough: the 4B also has to know which named player that face or shirt belongs to, and nothing ties the close-up to the shot.
 - **Free kicks and offsides gain, but corners lose.** The challenge has no corner or free-kick player questions, and 7 offsides can't tell a gain from chance.
 - **Not adopted.** The player questions' lead in MatchLive comes from tracking a numbered shirt to the event (2026-12-03), which this runner doesn't have.
+
+### Five parallel checks by research subagents (2026-12-16)
+
+From scratch scripts in five areas, one subagent each; no repo code changed. Every agent wrote its rule and gate before the run that tested it. The four GPU agents took turns on the card through a lock. I rechecked each agent's baseline against the saved runs.
+
+**Counting: the prior holds.**
+- **Test's option sets don't look like the challenge's.** All 84 test counting questions offer four consecutive numbers, against 4 of 150 on the challenge. For a true count of 1–3 the test options are always 0–3. So test says little about the challenge's counting score.
+- **The prior's player rates are too low on test.** The players asked about take shots, free kicks and corners 1.7–18 times as often as their position share predicts. Team shots match the prior, and team free kicks come in at 0.3–0.5 of it.
+- **The candidate fails.** Multipliers per group (player, team free kick, other team) fitted on one test game and applied to the other give 31 of 84 against 33 (+13 / −15, p 0.85). The groups were chosen after seeing the test answers.
+- With λ below 1, which covers most player questions, no rescaling can move a Poisson pick off the smallest option. On the challenge the prior picks the smallest option in 119 of 150.
+
+**Causal reasoning: the close view carries goals, not saves.** On the 107 dev shots at + 14 s, with the `--causal-close` view (63 of 107, matching the saved run). The bar was p < 0.025, then 0.017 once a third arm was added after the first two had run, plus no loss on either half of the games.
+
+| Arm | Correct | Gained / lost | p |
+|---|---|---|---|
+| Mean over 3 rotations of the options | 64 | 15 / 14 | 1.0 |
+| "Is this answer correct? Yes / No" per option | 60 | 12 / 15 | 0.70 |
+| Describe how the play ended, then choose | 52 | 18 / 29 | 0.14 |
+
+- The first two arms collapse to answering "missed" (80 of 107 picks, against 56).
+- **The view separates goals almost perfectly** (AUC 0.99–1.0 from the rotation probabilities), but saved against missed only weakly (AUC 0.66). Rescoring can't add a signal the frames don't carry.
+- Not run on test or the challenge, as no arm passed on dev.
+
+**Substitution times: the scene is longer than the option spacing.**
+- **The SN-VQA answer time sits at different moments of the substitution scene.** It's the first bench shot in test game 1 and the banner or hug in game 2. The scene lasts 15–36 s, so 2 to 4 options fall inside it.
+- **On challenge-shaped layouts the runner gets less than on test.** 37 % on 25 dev substitutions and 33 % on test's 11 substitution events, against 22 of 46 (48 %) on test's own wider layouts. So test overstates the challenge's substitution-time score.
+- **The rule chosen on dev fails the gate.** It was a new five-class scene prompt, p("substitution in progress"), averaged over five 4 s windows from 4 s before to 4 s after each option. Dev gave 61.7 % against 37.2 %, but test's 46 questions gave 23 against 22 (+4 / −3, p 1.0).
+- The plain argmax of the scene prompt gives 28 of 46 (+10 / −4, p 0.18). A three-window mean, added after the dev results, gives 27. Neither was the gated rule.
+- **If picked up again,** the scene prompt averaged over three windows is the candidate: about 25 GPU minutes on the challenge, and up to about +0.3 on the mean. It needs games that are neither dev nor test to confirm, and none are local. Cards and offsides weren't run (test 11 of 14 and 14 of 17).
+
+**The challenge submission audit: clean, with small known defects.**
+- `challenge_v8_causal` has all 1158 answers, each a valid option. Every `event_team` pair is the match's two teams, every player option is on a roster, and no time option is later than its question.
+- **Causal letter lean:** option 3 is picked 30 of 50 times (4 / 4 / 30 / 12), against an even 10 / 10 / 10 / 9 in test's answers.
+- **Substitutions:** 3 "substituted out" picks are bench players. In two of them the same player is also the "substituted in" pick at that time. A rule that drops bench options from "out" questions uses only allowed inputs and is worth about one question (under +0.1). It needs a rerun of those questions.
+- **Votes across earlier runs** (text-only, v1, v2, v4, v5) never beat `video_v5_rot` in any subcategory, on either test game. Text-only gets 14 of 39 causal questions against v5's 10 (+7 / −3, p 0.34). Test's causal style isn't the challenge's.
+
+**event_player "now" questions: neither variant helps.** The scope was the 81 test questions of the challenge's kinds (shot 38, substitution 24, offside 7, goal 5, card 5, injury 2). `video_v5_rot` gets 50 of them. The prompt already puts each option's team and shirt number next to the name.
+
+| Variant (fixed before the run) | n | v5 | New | Gained / lost | p |
+|---|---|---|---|---|---|
+| Last 8 s as 12 frames at 672 px, instead of 16 s as 8 at 448 | 81 | 50 | 49 | 11 / 12 | 1.0 |
+| … shots only | 38 | 23 | 19 | 2 / 6 | 0.29 |
+| Read the fourth official's board (21 frames at 960 px over the last 10 s; an option needs 2 or more frames) | 24 | 16 | 16 | 0 / 0 | 1.0 |
+
+- **The shorter view loses shots.** It gains substitutions (19 against 16), but that isn't significant. 74 of 81 side-query results matched v5.
+- **The board is legible in one or two frames,** so the two-frame rule fired on 2 of 24 questions, both already right.
+- The agent's launch script failed (`bash` resolved to WSL), so I ran it unchanged under Git Bash and scored it by its written gates: 704 s for the view run, with the usual fingerprint.
+
+**Outcome: no runner change from the five checks.** The bench-option rule for "substituted out" questions is the only allowed fix found, worth about one challenge question.
