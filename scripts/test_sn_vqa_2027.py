@@ -33,6 +33,8 @@ from processing.sn_vqa_2027 import (
     annotate_option,
     rotated_options,
     mean_over_rotations,
+    sub_out_starters,
+    position_prior,
 )
 
 
@@ -384,6 +386,56 @@ def test_option_rotations_average_by_option():
     print("  [PASS] rotations are left shifts; a pure letter preference averages out; scores follow the option")
 
 
+def test_sub_out_starters_from_lineup():
+    print("[TEST 14] sub_out_starters keeps starters for substituted-out questions")
+    prematch = {
+        "home": {"name": "Chelsea", "players": [
+            {"long_name": "Oscar", "name": "Oscar", "short_name": "Oscar", "starting": True},
+            {"long_name": "Ramires", "name": "Ramires", "short_name": "Ramires", "starting": False}]},
+        "away": {"name": "Liverpool", "players": [
+            {"long_name": "James Milner", "name": "Milner J.", "short_name": "Milner", "starting": True},
+            {"long_name": "Divock Origi", "name": "Origi D.", "short_name": "Origi", "starting": False}]},
+    }
+    opts = [{"id": "o1", "text": "Ramires"}, {"id": "o2", "text": "Oscar"}, {"id": "o3", "text": "Divock Origi"}, {"id": "o4", "text": "James Milner"}]
+    q = lambda text, options=opts: {"question": text, "options": options}
+    assert sub_out_starters(q("Who was substituted out at approximately 27:41 in the second half?"), prematch) == ["o2", "o4"]
+    assert sub_out_starters(q("Who is being substituted off now?"), prematch) == ["o2", "o4"]
+    # Not an "out" question, no roster, or nothing to remove: leave the options alone.
+    assert sub_out_starters(q("Who is being substituted in now?"), prematch) is None
+    assert sub_out_starters(q("Who was substituted out at 10:00?"), None) is None
+    assert sub_out_starters(q("Who was substituted out?", [opts[1], opts[3]]), prematch) is None
+    assert sub_out_starters(q("Who was substituted out?", [opts[0], opts[2]]), prematch) is None
+    print("  [PASS] substitutes dropped from out questions; other questions and all-one-kind options unchanged")
+
+
+def test_position_prior_by_roster_position():
+    print("[TEST 15] position_prior gives roster-position shares for shot, goal and offside recall questions")
+    prematch = {
+        "home": {"name": "Chelsea", "players": [
+            {"long_name": "Diego Costa", "position": "forward", "starting": True},
+            {"long_name": "John Terry", "position": "defender", "starting": True},
+            {"long_name": "Loic Remy", "position": "forward", "starting": False}]},
+        "away": {"name": "Liverpool", "players": [
+            {"long_name": "Simon Mignolet", "position": "goalkeeper", "starting": True}]},
+    }
+    opts = [{"id": "o1", "text": "John Terry"}, {"id": "o2", "text": "Diego Costa"},
+            {"id": "o3", "text": "Loic Remy"}, {"id": "o4", "text": "Simon Mignolet"}]
+    q = lambda text: {"question": text, "options": opts}
+    shot = q("Looking back, who took the shot at approximately 12:03 in the first half?")
+    assert position_prior(shot, prematch) == [0.035, 0.20, 0.04, 0.002]  # substitute: half a midfielder's 0.08
+    assert position_prior(q("Who was called offside at 30:10?"), prematch)[1] == 0.35
+    assert position_prior(q("Who scored the goal at 44:00?"), prematch)[0] == 0.035
+    # Other kinds or no roster: no prior.
+    assert position_prior(q("Who committed the foul at 12:03?"), prematch) is None
+    assert position_prior(shot, None) is None
+    # The prior decides a near tie towards the forward, not a clear model preference.
+    import math
+    score = lambda probs: [math.log(p) + 0.5 * math.log(s) for p, s in zip(probs, position_prior(shot, prematch))]
+    tie, clear = score([0.30, 0.28, 0.22, 0.20]), score([0.70, 0.10, 0.10, 0.10])
+    assert tie.index(max(tie)) == 1 and clear.index(max(clear)) == 0
+    print("  [PASS] forward > midfielder > defender shares; substitutes halved; out-of-scope questions untouched")
+
+
 def run_all_tests(official_dir=None):
     test_causal_window_excludes_future_frames()
     test_causal_window_subsample_keeps_latest_frame()
@@ -398,6 +450,8 @@ def run_all_tests(official_dir=None):
     test_question_window_picks_causal_spans()
     test_annotate_option_from_roster()
     test_option_rotations_average_by_option()
+    test_sub_out_starters_from_lineup()
+    test_position_prior_by_roster_position()
     if official_dir is not None:
         check_official(official_dir)
     print("\n" + "=" * 60)

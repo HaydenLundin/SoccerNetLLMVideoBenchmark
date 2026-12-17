@@ -19,6 +19,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeVar
 
+from processing.event_ledger import COUNT_PRIOR_PLAYER_SHARE
+
 Frame = TypeVar("Frame")
 QuestionKey = Tuple[str, str]
 
@@ -234,6 +236,57 @@ def option_team(text: str, prematch: Optional[Dict[str, Any]]) -> Optional[str]:
             if key in {p.get(k, "").casefold() for k in ("long_name", "name", "short_name")}:
                 return side
     return None
+
+
+def sub_out_starters(question: Dict[str, Any], prematch: Optional[Dict[str, Any]]) -> Optional[List[str]]:
+    """
+    For "Who was substituted out/off ...?", the ids of options the pre-match lineup lists as
+    starters, or None to leave the options alone (not such a question, no roster, or the options
+    are all starters or all substitutes). A substitute could only go off after first coming on,
+    which the pre-match file can't show. Research note, "Follow-ups to the five checks".
+    """
+    if not prematch or not re.search(r"\bsubstituted (?:out|off)\b", question["question"], re.I):
+        return None
+    starters = []
+    for o in question["options"]:
+        key = o["text"].casefold()
+        for side in ("home", "away"):
+            for p in prematch[side].get("players", []):
+                if key in {p.get(k, "").casefold() for k in ("long_name", "name", "short_name")} and p.get("starting"):
+                    starters.append(o["id"])
+    starters = list(dict.fromkeys(starters))
+    return starters if 0 < len(starters) < len(question["options"]) else None
+
+
+def recall_prior_kind(question: str) -> Optional[str]:
+    """'shot', 'goal' or 'offside' for a recall player question about that event, else None."""
+    q = question.lower()
+    if "took the shot" in q:
+        return "shot"
+    if "scored the goal" in q:
+        return "goal"
+    if "called offside" in q:
+        return "offside"
+    return None
+
+
+def position_prior(question: Dict[str, Any], prematch: Optional[Dict[str, Any]]) -> Optional[List[float]]:
+    """
+    Per-option share of a team's events of the question's kind, by the option's roster position
+    (COUNT_PRIOR_PLAYER_SHARE, not fitted to SN-VQA); a substitute or unmatched name gets half a
+    midfielder's share. None when the question is out of scope or there is no roster.
+    Research note, "Eighteen parallel checks".
+    """
+    kind = recall_prior_kind(question["question"])
+    if not (kind and prematch):
+        return None
+    table = COUNT_PRIOR_PLAYER_SHARE[kind]
+    roster = {p["long_name"]: p for side in ("home", "away") for p in prematch[side]["players"]}
+    out = []
+    for o in question["options"]:
+        p = roster.get(o["text"])
+        out.append(table[p["position"]] if p and p.get("starting") and p.get("position") in table else table["midfielder"] * 0.5)
+    return out
 
 
 def rotated_options(options: Sequence[Frame], r: int) -> List[Frame]:

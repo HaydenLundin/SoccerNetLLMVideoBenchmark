@@ -1490,3 +1490,111 @@ From scratch scripts in five areas, one subagent each; no repo code changed. Eve
 - The agent's launch script failed (`bash` resolved to WSL), so I ran it unchanged under Git Bash and scored it by its written gates: 704 s for the view run, with the usual fingerprint.
 
 **Outcome: no runner change from the five checks.** The bench-option rule for "substituted out" questions is the only allowed fix found, worth about one challenge question.
+
+### Follow-ups to the five checks (2026-12-16)
+
+**Substituted-out questions only allow starters: `--sub-out-starters`.**
+- **The rule.** A "who was substituted out/off" question whose options mix starters and substitutes only allows the starters in the pre-match lineup. A substitute can't go off before coming on, and the pre-match file can't show that. It's applied after the side restriction and uses only the question's own text, its options and the pre-match file. The code is `sub_out_starters` in `processing/sn_vqa_2027.py`, with CPU test 14.
+- **The test check.** The 24 test "out" questions, run with the `challenge_v8_causal` flags plus `--sub-out-starters`, give answers identical to `video_v5_rot` (19 of 24). The rule applied to 4 of them, and v5 never picked a substitute there.
+- **Challenge submission `challenge_v9_subout`.** The 42 challenge "out" questions were rerun the same way (114 s, the usual fingerprint), and their answers replaced v8's. The rule applied to 19 of them. Exactly 3 answers changed, all of them v8 picks that were substitutes. The other 1155 answers match v8, and the file passes `validate_submission`. The run folder stays out of git.
+
+**The substitution scene prompt can't be confirmed on this machine.** Only 10 games have local video: the 5 dev games, which chose the rule, and 5 test or challenge games. `gate2_chunks` holds cut-up copies of the same games (every half length matches). The 190 other labelled games have no video. Confirming the prompt needs new SoccerNet games downloaded, which is the user's step. Until then it stays out of the runner.
+
+**A sharper causal view: worse.** The two arms were fixed in a gate file before the run, with the same [t − 20, t] span, on the 107 dev shots at + 14 s. The bar was p < 0.025 each and no net loss on either group of games.
+
+| View | Correct | Gained / lost | p | Games 1–3 / 4–5 (net) |
+|---|---|---|---|---|
+| `--causal-close` (12 frames, 672 px) | 63 | | | |
+| 12 frames at 896 px | 58 | 3 / 8 | 0.23 | −4 / −1 |
+| 20 frames at 672 px | 54 | 4 / 13 | 0.049 (worse) | −7 / −2 |
+
+- Saves don't improve in either (15 to 13 and 14), and the denser view also loses goals (15 to 12). So `--causal-close` stays as it is.
+
+**A challenge-shaped dev set: `scripts/build_sn_vqa_2027_dev_set.py`.**
+- **What it builds.** From the five dev games' SoccerNet-v2 labels, it writes a question file and a minimal pre-match file (team names only) that the unchanged runner reads, with `--videos <main checkout>/gate2_raw_video`. Output is in the main checkout's `data/sn_vqa_2027/dev/`, outside git, with seed 0.
+- **Counting: 120 team questions** in the challenge's team phrasings, asked at times drawn from the challenge's counting question times. The answers come from `event_ledger`, which reproduces all 84 test counting answers from labels. The options copy challenge option patterns (offsets such as 0, 1, 3, 5) and are shuffled. Player questions, about 90 of the challenge's 150, can't be built: the labels have no player names.
+- **Substitution times: 92 questions.** That's 23 substitution moments (substitutions within 5 s count as one), each asked four times with the answer as option 1, 2, 3 and 4. Each copies a random challenge substitution layout's spacing (median 5 s) and question delay (median 30 s after the last option).
+- **One assumption is untestable:** where the challenge puts the correct option within a pattern is hidden, so it's random here. The SoccerNet-v2 substitution time may also not be SN-VQA's moment (see the five checks).
+- **The runner with the `challenge_v8_causal` flags** (352 s, the usual fingerprint):
+
+| Dev set | n | Correct |
+|---|---|---|
+| Team counting (`--count-prior`) | 120 | 85 (70.8 %) |
+| … shots | 33 | 14 |
+| … cards / offsides / free kicks / corners | 31 / 18 / 16 / 16 | 27 / 15 / 12 / 11 |
+| Substitution times (`--recall-detector`) | 92 | 33 (35.9 %) |
+
+- The prior picks the smallest option for 92 of the 120, as on the challenge (119 of 150).
+- **Substitution times score 36 % on challenge-shaped layouts,** against 48 % on test's own. This matches the five-check agent's 37 % on the same games.
+- **Future runner changes for these subcategories should be scored here as well as on test.** The dev games have been used to choose the substitution prompt and the causal views, so this set can't confirm those.
+
+### Eighteen parallel checks, three per subcategory (2026-12-17)
+
+**Setup.** Three research subagents per subcategory, each taking a different angle:
+- a statistician (priors, calibration, decision rules);
+- a vision engineer (what the model sees);
+- a contrarian detective (reading failures one by one).
+
+Each agent wrote a gate file before scoring its held-out set: exact two-sided McNemar p < 0.05, divided by the number of variants it scored, and no net loss in either test match. The shared brief and all outputs are in the session scratchpad (`wave2/`), outside git. No agent ran on the challenge split or edited the repo.
+
+**Outcome: 1 of 18 passed its gate, narrowly.** Across the wave about 40 variants were scored on held-out data, so one p ≈ 0.035 is about what chance alone would give. Treat it as a lead.
+
+**recall_event_player: a damped position prior (statistician), PASS.**
+- **Rule.** For questions about a shot, goal or offside, each option scores log p(option) + 0.5 · log(share). Here p is the rotation-mean probability, and the share comes from `COUNT_PRIOR_PLAYER_SHARE` by roster position (a substitute gets half a midfielder's share). The side and starter restrictions apply afterwards.
+  - The weight 0.5 was fitted on event_player probabilities from an earlier agent, not on recall.
+- **Test.** 97 of 129 against 88, gained 12 and lost 3, p = 0.035.
+  - By match: +1 in match_001, +8 in match_002.
+  - By kind: shots go from 23 to 29 of 38, offsides from 0 to 3 of 7. Nothing else changes.
+  - Reproduced independently from the agent's logged probabilities.
+- **Weaknesses.**
+  - The gate file was appended after the run, so its timing can't be checked from the file.
+  - Most of the gain is in one match.
+  - The same idea missed on 2026-12-04 (p 0.17), before option rotations existed.
+  - event_player's statistician found a position prior no longer helps there once rotation-mean probabilities are used (80 and 79 against 82).
+- **Challenge reach.** 126 of the challenge's 215 recall_event_player questions are in scope.
+- **Patch.** `wave2/rplayer-statistician/position_prior.patch` adds `--position-prior`. It is not applied.
+
+**Near misses that point the same way.**
+
+| Lead | Test result | Supporting evidence | Problem |
+|---|---|---|---|
+| Substitution times: all four option clips in one prompt, both orders averaged (rtime-engineer) | 32 against 22 of 46, +13/−3, p 0.021 | Dev 48 against 33 of 92 | Chosen after dev; 11 test events (3 better, 3 worse); other kinds −2 |
+| Substitution times: add p(card) to p(substitution) (rtime-statistician) | 28 against 22 of 46, +9/−3, p 0.15 | Dev 54 against 33 (in-sample) | At substitution scenes the v2 detector prompt puts ~0.05 on "substitution" and ~0.75 on "card" |
+| Side call down to 0.6 for shots and goals (eteam-statistician) | 109 against 105 of 118, +4/−0, p 0.125 | Dev shots at 0.6–0.8 right 38 of 42 | Threshold first seen in test logs |
+| Side query on the last 3 s instead of 6 s (eteam-engineer) | 111 against 105 of 118, +7/−1, p 0.07 | Dev: about 8 more confident calls at the same precision | 4 variants, so bar 0.0125 |
+| Counting from a tally of substitution banners (counting-engineer) | 6 against 1 of 8 team-substitution questions, +5/−0, p 0.0625 | Dev 86 against 73 of 93 | Sky broadcasts only; about 1–2 challenge questions |
+| Player counting: a "doer" model (counting-detective) | 37 against 33 of 84, p 0.29 | No late cumulative player question has answer 0 (19 of 19; 7.3 expected) | Hypothesis formed after reading test |
+
+**Findings that change how we measure.**
+- **Test recall_event_time options leak the answer.** The four option times are the answer plus one of a few fixed offset ladders, so the sorted gaps fix the answer's rank. Gaps alone score 180 of 200 leave-one-event-out, with no video. The runner doesn't use option times, so its 69 % is honest.
+  - Any rule with gap, rank or spacing features will look strong on test for the wrong reason.
+  - Challenge layouts form only 14 gap patterns. Whether to look further is the user's call; not pursued.
+- **Test recall_event_time covers only about 90 distinct events** (11 for the 46 substitution questions). Question-level McNemar overstates the evidence, so report event-level counts too.
+- **SN-VQA times a substitution at the start of the scene.** Our detector fires 4–26 s later, and SoccerNet-v2 labels sit mid-scene. So dev substitution gains may not transfer to test or the challenge.
+- **Causal yardsticks don't match the challenge.**
+  - The challenge's 50 causal questions are mostly shot outcomes (19) and "how was the goal scored" (17), and we have no dev set for the second kind.
+  - On dev, saved against missed is near chance (AUC about 0.61; always answering "missed" scores 48 of 91).
+  - On test, the video adds no probability information over text alone.
+- **Player errors are within-team.**
+  - event_player: 37 of 48 errors are the right team, wrong player.
+  - recall_event_player: 32 of 41 errors pick a teammate.
+  - No view tried (crops, close-up selection, later windows, per-frame votes) fixed this.
+
+**Nulls** (gate failed with no useful direction):
+- counting: empirical label-based team prior.
+- event_player: the position prior, crop and close-up views.
+- event_team: role hint, tail view, kit colour.
+- causal: letter-bias division, calibration, aftermath-cue hints.
+- recall_event_player: later and denser views, per-frame name votes.
+
+**Repo checks.**
+- `question_window(..., pad_sec=0)` falls back to the last 60 s for a named time. The runner always uses the default pad of 10, so it is unaffected.
+- `LETTERS` is "ABCD", so any question with more than 4 options would be truncated. No SN-VQA question has more than 4.
+
+**Adopted: `--position-prior` (2026-12-17).** The statistician's rule is now in the runner. The helpers `recall_prior_kind` and `position_prior` are in `processing/sn_vqa_2027.py`, with unit test TEST 15. The flag needs `--option-rotations`.
+- **Test.** Rerunning the 129 test recall_event_player questions through the runner itself gives 97, the same +12/−3 as the agent's scratch run. None of the 79 out-of-scope answers moved.
+- **Challenge v10.** Only the 215 recall_event_player questions were rerun, and only the 126 in scope were taken. None of the other 89 differed from v9 (no drift).
+  - 14 answers change: 10 shots, 3 goals, 1 offside.
+  - Every change moves toward attack: 9 from defenders, 4 from substitutes, 1 from a midfielder to a forward.
+  - Test changed 15 of 50 in-scope answers for a net +9. At that rate, 14 changes would be about +8 questions: roughly +4 points on recall_event_player and +0.6 on the six-way mean. That is less than the agent's +1.5 estimate, because the prior changes fewer answers on the challenge.
+- The submission is in `logs/sn_vqa_2027/challenge_v10_position/` (outside git).

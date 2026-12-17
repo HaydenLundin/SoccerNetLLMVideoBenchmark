@@ -55,6 +55,17 @@ the play they ask about usually ends 6-15 s before the question, and the wider
 view tends to step over it. Questions that name a time keep that time's span.
 Research note, "A fixed close view for causal questions".
 
+With --sub-out-starters, "who was substituted out/off" questions whose options mix
+starters and substitutes only allow the starters in the pre-match lineup: a
+substitute can't go off before coming on, which the pre-match file can't show.
+Research note, "Follow-ups to the five checks".
+
+With --position-prior (needs --option-rotations), recall player questions about a
+shot, goal or offside score each option as log p + 0.5 * log share, where p is the
+rotation-mean probability and share is how often a player in that roster position
+does the event (a substitute gets half a midfielder's share). The model alone
+leans to defenders. Research note, "Eighteen parallel checks".
+
 Usage (test split):
     python scripts/evaluate_sn_vqa_2027_video.py --gt <sn-vqa-2027>/data/test_GT.json \
         --videos <SN-VQA-2027 dataset root> --prematch <MatchLive-baseline>/data/prematch/test.json
@@ -77,7 +88,7 @@ except Exception:
 from processing.sn_vqa_2027 import (
     iter_questions, build_submission, validate_submission, check_challenge_safe_model,
     causal_frame_window, question_window, annotate_option, option_time, question_time_sec, option_team,
-    rotated_options, mean_over_rotations,
+    rotated_options, mean_over_rotations, sub_out_starters, position_prior,
 )
 from processing.sn_vqa_2027_events import CLASS_SETS, LETTERS as CLASS_LETTERS, window_messages, recall_event_kind, option_window
 from processing.sn_vqa_2027_events import side_event_kind, side_window, side_messages, attacking_team
@@ -183,6 +194,9 @@ def main():
                         help="Answer counting questions from base rates, without the model")
     parser.add_argument("--option-rotations", action="store_true",
                         help="Average player and team answers over every cyclic order of the options")
+    parser.add_argument("--position-prior", action="store_true",
+                        help="recall_event_player (shot, goal, offside): add position-share prior to the rotation-mean log-probabilities")
+    parser.add_argument("--position-prior-weight", type=float, default=0.5)
     parser.add_argument("--scorebug-goals", action="store_true",
                         help="Answer goal-time questions from when the broadcast's score graphic changes")
     parser.add_argument("--causal-close", action="store_true",
@@ -190,11 +204,15 @@ def main():
     parser.add_argument("--causal-sec", type=float, default=20.0, help="Seconds of video for causal questions")
     parser.add_argument("--causal-frames", type=int, default=12)
     parser.add_argument("--causal-width", type=int, default=672)
+    parser.add_argument("--sub-out-starters", action="store_true",
+                        help="For substituted-out questions, allow only options in the starting lineup")
     parser.add_argument("--subcategories", nargs="+", default=None, help="Score only these subcategories")
     parser.add_argument("--limit", type=int, default=None, help="Score only the first N questions (smoke test)")
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "logs" / "sn_vqa_2027")
     parser.add_argument("--tag", default="video", help="Output folder name")
     args = parser.parse_args()
+    if args.position_prior and not args.option_rotations:
+        parser.error("--position-prior applies to the rotation-mean probabilities; add --option-rotations")
     check_challenge_safe_model(args.model)
 
     import torch
@@ -349,7 +367,7 @@ def main():
     for i, rec in enumerate(records, 1):
         q = rec["question"]
         prematch = prematch_all.get(rec["match_key"])
-        kind = times = allowed = side = lam = scorebug = None
+        kind = times = allowed = side = lam = scorebug = starters = None
         rotations = 1
         if args.scorebug_goals and is_goal_time_question(q):
             scorebug_pred, scorebug = answer_by_scorebug(rec)
@@ -400,9 +418,16 @@ def main():
                     del inputs, logits
                 mean = mean_over_rotations([o["id"] for o in q["options"]], per_rotation)
                 option_logits = torch.tensor([mean[o["id"]] for o in q["options"]], device=option_logits.device)
+                prior = position_prior(q, prematch) if args.position_prior and q["metadata"]["subcategory"] == "recall_event_player" else None
+                if prior:  # log-score = log p_mean + w * log share; masks below fill with -inf as before
+                    option_logits = option_logits.clamp_min(1e-9).log() + args.position_prior_weight * torch.tensor(prior, device=option_logits.device).log()
             allowed, side = side_restriction(rec, prematch, half_shown, start, end)
             if allowed:
                 keep = torch.tensor([o["id"] in allowed for o in q["options"]], device=option_logits.device)
+                option_logits = option_logits.masked_fill(~keep, float("-inf"))
+            starters = sub_out_starters(q, prematch) if args.sub_out_starters else None
+            if starters and any(o["id"] in starters and (not allowed or o["id"] in allowed) for o in q["options"]):
+                keep = torch.tensor([o["id"] in starters for o in q["options"]], device=option_logits.device)
                 option_logits = option_logits.masked_fill(~keep, float("-inf"))
             pred = q["options"][int(option_logits.argmax())]["id"]
         predictions[(rec["sample_id"], q["id"])] = pred
@@ -423,6 +448,8 @@ def main():
             rows[-1]["scorebug"] = scorebug
         if rotations > 1:
             rows[-1]["option_rotations"] = rotations
+        if starters:
+            rows[-1]["sub_out_starters"] = starters
         if i % 25 == 0 or i == len(records):
             acc = sum(r["correct"] for r in rows) / len(rows)
             print(f"  [{i}/{len(records)}] running accuracy {acc:.3f} | {time.perf_counter() - t_run:.0f}s")
@@ -443,7 +470,8 @@ def main():
         "side_team": args.side_team, "side_sec": args.side_sec, "side_frames": args.side_frames,
         "side_width": args.side_width, "side_confidence": args.side_confidence, "count_prior": args.count_prior,
         "option_rotations": args.option_rotations, "scorebug_goals": args.scorebug_goals,
-        "causal_close": args.causal_close, "causal_sec": args.causal_sec,
+        "causal_close": args.causal_close, "sub_out_starters": args.sub_out_starters,
+        "position_prior": args.position_prior, "position_prior_weight": args.position_prior_weight, "causal_sec": args.causal_sec,
         "causal_frames": args.causal_frames, "causal_width": args.causal_width,
         "subcategories": args.subcategories, "limit": args.limit,
         "wall_sec": round(time.perf_counter() - t_run, 1),
